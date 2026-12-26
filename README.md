@@ -130,3 +130,4 @@ PULSE/
    ```
    Open the link in your browser.
    ```
+Deployed :- https://tmuodvaw9ntcxdqurgte2r.streamlit.app/
