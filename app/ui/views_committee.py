@@ -16,7 +16,9 @@ from app.models import (
     ScholarshipDecision,
     Tournament,
     TournamentEntry,
+    User,
     UserRole,
+    AthleteContextNote,
 )
 from app.schemas import AuthenticatedUser, CreateUserInput, ScholarshipDecisionInput
 from app.scoring import classify_score, detect_missing_data_alerts
@@ -41,16 +43,6 @@ from app.ui.styles import (
     render_month_selector_sidebar,
     render_wrapped_table,
 )
-
-
-def _cohort_alert_label(row: dict) -> str:
-    if row["is_flagged"]:
-        return "Flagged (<65)"
-
-    if row["is_early_warning"]:
-        return "Early Warning"
-
-    return "On Track"
 
 
 def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> None:
@@ -93,6 +85,34 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
     pending_count = sum(
         1 for row in rows if row["decision_category"] == "Pending"
     )
+
+    committee_pending_athletes = list(
+        session.scalars(
+            select(User)
+            .where(
+                User.role == UserRole.ATHLETE,
+                User.is_active.is_(False),
+            )
+            .order_by(User.created_at.desc())
+        )
+    )
+    committee_missing_alerts = detect_missing_data_alerts(session, review_month)
+    committee_context_notes = list(
+        session.scalars(
+            select(AthleteContextNote)
+            .where(AthleteContextNote.review_month == review_month)
+            .order_by(AthleteContextNote.created_at.desc())
+        )
+    )
+    notifs = []
+    for p_user in committee_pending_athletes:
+        notifs.append(("info", f"⏳ **Pending Athlete Approval:** {p_user.full_name} ({p_user.email})"))
+    for note in committee_context_notes:
+        notifs.append(("info", f"🗣️ **Athlete's Side — {note.athlete.user.full_name} ({note.category}):** {note.note}"))
+    for alert in committee_missing_alerts:
+        missing_items = " | ".join(alert["missing_items"])
+        notifs.append(("warning", f"⚠️ **{alert['athlete_name']}** ({alert['sport']}): {missing_items}"))
+    st.session_state["pulse_notifications"] = notifs
 
     if nav_page == "Governance Overview":
         active_notices = get_active_coach_notices(session)
@@ -334,11 +354,6 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                 f"Average Score = **{period_score:.1f}** • "
                 f"Recommended Tier = **{period_recommended}**"
             )
-
-            if selected["athlete_context"]:
-                st.info(
-                    f"🗣️ **Athlete's Side:** {selected['athlete_context']}"
-                )
 
             with st.expander("📜 View Athlete Development Timeline"):
                 timeline = build_athlete_development_timeline(

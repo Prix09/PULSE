@@ -19,6 +19,7 @@ from app.models import (
     Tournament,
     TournamentEntry,
     TournamentResult,
+    User,
     UserRole,
     WeeklyProgress,
 )
@@ -49,7 +50,6 @@ from app.services.vector_service import vector_service
 from app.ui.styles import (
     render_hero,
     render_month_selector_sidebar,
-    render_tournament_table,
     render_wrapped_table,
 )
 
@@ -79,7 +79,11 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
     athletes = list(
         session.scalars(
             select(AthleteProfile)
-            .where(AthleteProfile.coach_id == auth_user.user_id)
+            .join(User, AthleteProfile.user_id == User.id)
+            .where(
+                AthleteProfile.coach_id == auth_user.user_id,
+                User.is_active.is_(True),
+            )
             .order_by(AthleteProfile.id.asc())
         )
     )
@@ -97,10 +101,9 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
     nav_page = st.sidebar.radio(
         "Navigation",
         [
-            "Monthly 6-Parameter Scoring",
             "Daily Attendance",
+            "Monthly 6-Parameter Scoring",
             "Tournaments",
-            "Notifications",
             "Improvement Plan Tracker",
             "Intelligence & Timeline",
             "Add Athlete",
@@ -135,63 +138,57 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             select(Tournament).order_by(Tournament.tournament_date.desc())
         )
     )
+    my_athlete_ids = {a.id for a in athletes}
+    active_notices = [
+        n
+        for n in get_active_coach_notices(session)
+        if n.coach_id == auth_user.user_id or n.athlete_id in my_athlete_ids
+    ]
+    missing_alerts = [
+        a
+        for a in detect_missing_data_alerts(session, review_month)
+        if a["athlete_id"] in my_athlete_ids
+    ]
+    athlete_side_notes = list(
+        session.scalars(
+            select(AthleteContextNote)
+            .where(AthleteContextNote.athlete_id.in_(my_athlete_ids))
+            .order_by(AthleteContextNote.created_at.desc())
+            .limit(10)
+        )
+    ) if my_athlete_ids else []
+    notifs = []
+    for t in scheduled_tournaments:
+        notifs.append((
+            "info",
+            f"🏆 **Committee Tournament:** {t.name} ({t.field}) on "
+            f"{t.tournament_date.strftime('%d/%m/%Y')}",
+        ))
+    for note in athlete_side_notes:
+        notifs.append((
+            "info",
+            f"🗣️ **Athlete's Side — {note.athlete.user.full_name} "
+            f"({note.category} — {format_review_month(note.review_month)}):** "
+            f"{note.note}",
+        ))
+    for notice in active_notices:
+        sender = notice.issued_by.full_name if notice.issued_by else "Committee"
+        notifs.append((
+            "warning",
+            f"📢 **{notice.athlete.user.full_name}** "
+            f"({format_review_month(notice.review_month)}) — "
+            f"{notice.message} "
+            f"*(From {sender} • {format_local_datetime(notice.created_at)})*",
+        ))
+    for alert in missing_alerts:
+        missing_items = " | ".join(alert["missing_items"])
+        notifs.append((
+            "warning",
+            f"⚠️ **{alert['athlete_name']}** ({alert['sport']}): {missing_items}",
+        ))
+    st.session_state["pulse_notifications"] = notifs
 
     if nav_page == "Monthly 6-Parameter Scoring":
-        roster_rows = []
-
-        for idx, athlete in enumerate(athletes, start=1):
-            commitment_signal = estimate_live_commitment_signal(
-                session,
-                athlete.id,
-            )
-
-            scores_desc = list(
-                session.scalars(
-                    select(MonthlyScore)
-                    .where(MonthlyScore.athlete_id == athlete.id)
-                    .order_by(MonthlyScore.review_month.desc())
-                )
-            )
-
-            monthly_score = next(
-                (
-                    score
-                    for score in scores_desc
-                    if score.review_month == review_month
-                ),
-                None,
-            )
-
-            early_warning = evaluate_enhanced_early_warning(scores_desc)
-
-            roster_rows.append(
-                {
-                    "ID": idx,
-                    "Athlete": athlete.user.full_name,
-                    "Sport": athlete.sport,
-                    "30d Attendance": (
-                        f"{commitment_signal['attendance_rate_pct']:.1f}%"
-                    ),
-                    "30d Hours": commitment_signal["total_training_hours_30d"],
-                    "Monthly Score": (
-                        f"{monthly_score.composite_score:.1f}"
-                        if monthly_score
-                        else "MISSING"
-                    ),
-                    "Status": _roster_status_label(
-                        monthly_score,
-                        early_warning["is_early_warning"],
-                    ),
-                }
-            )
-
-        st.subheader(f"Athlete Roster ({format_review_month(review_month)})")
-        st.dataframe(
-            pd.DataFrame(roster_rows),
-            use_container_width=True,
-            hide_index=True,
-        )
-
         feedback_mode = st.selectbox(
             "Evaluation Type",
             ["Monthly 6-Parameter Scoring", "Weekly Coach Feedback"],
@@ -354,11 +351,12 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             )
 
             with st.form("coach_weekly_feedback_form"):
-                week_start = st.date_input(
-                    "Week Starting",
-                    value=default_monday,
+                week_range = st.date_input(
+                    "Select Week (Start – End)",
+                    value=(default_monday, default_monday + timedelta(days=6)),
                     format="DD/MM/YYYY",
                 )
+                week_start = week_range[0] if isinstance(week_range, (tuple, list)) and week_range else default_monday
 
                 coach_rating = st.slider(
                     "Coach Weekly Performance Rating (1–10)",
@@ -452,24 +450,60 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
     elif nav_page == "Daily Attendance":
         require_permission(auth_user, Permission.LOG_DAILY_ATTENDANCE)
 
-        context_notes = list(
-            session.scalars(
-                select(AthleteContextNote)
-                .where(
-                    AthleteContextNote.athlete_id == selected_athlete.id
-                )
-                .order_by(AthleteContextNote.created_at.desc())
-            )
-        )
+        roster_rows = []
 
-        if context_notes:
-            latest_context = context_notes[0]
-            st.info(
-                f"🗣️ **Athlete's Side "
-                f"({latest_context.category} — "
-                f"{format_review_month(latest_context.review_month)}):** "
-                f"{latest_context.note}"
+        for idx, athlete in enumerate(athletes, start=1):
+            commitment_signal = estimate_live_commitment_signal(
+                session,
+                athlete.id,
             )
+
+            scores_desc = list(
+                session.scalars(
+                    select(MonthlyScore)
+                    .where(MonthlyScore.athlete_id == athlete.id)
+                    .order_by(MonthlyScore.review_month.desc())
+                )
+            )
+
+            monthly_score = next(
+                (
+                    score
+                    for score in scores_desc
+                    if score.review_month == review_month
+                ),
+                None,
+            )
+
+            early_warning = evaluate_enhanced_early_warning(scores_desc)
+
+            roster_rows.append(
+                {
+                    "ID": idx,
+                    "Athlete": athlete.user.full_name,
+                    "Sport": athlete.sport,
+                    "30d Attendance": (
+                        f"{commitment_signal['attendance_rate_pct']:.1f}%"
+                    ),
+                    "30d Hours": commitment_signal["total_training_hours_30d"],
+                    "Monthly Score": (
+                        f"{monthly_score.composite_score:.1f}"
+                        if monthly_score
+                        else "MISSING"
+                    ),
+                    "Status": _roster_status_label(
+                        monthly_score,
+                        early_warning["is_early_warning"],
+                    ),
+                }
+            )
+
+        st.subheader(f"Athlete Roster ({format_review_month(review_month)})")
+        st.dataframe(
+            pd.DataFrame(roster_rows),
+            use_container_width=True,
+            hide_index=True,
+        )
 
         athlete_att_history = list(
             session.scalars(
@@ -839,62 +873,6 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
         elif selected_tourn:
             st.info("None of your athletes have joined this tournament yet.")
 
-    elif nav_page == "Notifications":
-        st.subheader("🔔 Notifications")
-        my_athlete_ids = {a.id for a in athletes}
-        active_notices = [
-            n
-            for n in get_active_coach_notices(session)
-            if n.coach_id == auth_user.user_id or n.athlete_id in my_athlete_ids
-        ]
-        missing_alerts = [
-            a
-            for a in detect_missing_data_alerts(session, review_month)
-            if a["athlete_id"] in my_athlete_ids
-        ]
-
-        for t in scheduled_tournaments:
-            st.info(
-                f"🏆 **Committee Tournament:** {t.name} ({t.field}) on "
-                f"{t.tournament_date.strftime('%d/%m/%Y')} — Open Tournaments in the sidebar to view participants and grade."
-            )
-
-        if active_notices:
-            with st.expander(
-                f"📢 Committee Notices — Action Required ({len(active_notices)})",
-                expanded=True,
-            ):
-                for notice in active_notices:
-                    sender = (
-                        notice.issued_by.full_name
-                        if notice.issued_by
-                        else "Committee"
-                    )
-
-                    st.warning(
-                        f"**{notice.athlete.user.full_name}** "
-                        f"({format_review_month(notice.review_month)}) — "
-                        f"{notice.message} "
-                        f"*(From {sender} • "
-                        f"{format_local_datetime(notice.created_at)})*"
-                    )
-
-        if missing_alerts:
-            with st.expander(
-                f"⚠️ Missing Data Alerts "
-                f"({len(missing_alerts)} athletes need updates)",
-                expanded=True,
-            ):
-                for alert in missing_alerts:
-                    missing_items = " | ".join(alert["missing_items"])
-                    st.warning(
-                        f"**{alert['athlete_name']}** "
-                        f"({alert['sport']}): {missing_items}"
-                    )
-
-        if not scheduled_tournaments and not active_notices and not missing_alerts:
-            st.info("No active notifications.")
-
     elif nav_page == "Improvement Plan Tracker":
         st.subheader(
             f"Improvement Plan Goals — {selected_athlete.user.full_name}"
@@ -1152,6 +1130,7 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                     )
 
                     created = create_platform_user(session, payload)
+                    created.is_active = False
                     session.commit()
 
                     st.session_state["coach_created_athlete"] = {
@@ -1168,8 +1147,8 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             credentials = st.session_state.pop("coach_created_athlete")
 
             st.success(
-                f"Athlete **{credentials['name']}** added! "
-                f"Share their login credentials: "
+                f"Athlete **{credentials['name']}** submitted for committee approval! "
+                f"Once approved, they can sign in with "
                 f"Email: `{credentials['email']}` | "
                 f"Password: `{credentials['password']}`"
             )

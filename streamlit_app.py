@@ -2,11 +2,12 @@ import base64
 from pathlib import Path
 
 import streamlit as st
+from sqlalchemy import select
 
 from app.auth import authenticate_user, create_access_token, decode_access_token
 from app.config import logger
 from app.database import Base, engine, get_db_session
-from app.models import UserRole
+from app.models import User, UserRole
 from app.schemas import CreateUserInput
 from app.seed import seed_database
 from app.services.user_service import create_platform_user, list_users_by_role
@@ -140,7 +141,7 @@ def _render_landing_page() -> None:
                             <span class="pulse-badge-ok">Active Cycle</span>
                         </div>
                         <div style="font-size: 0.85rem; color: #51607A; margin-top: 0.35rem;">
-                            Daily logs • Weekly coach feedback • Monthly governance &amp; PDF/Excel briefs
+                            Daily logs • Weekly coach feedback • Monthly governance &amp; Excel briefs
                         </div>
                     </div>
                 </div>
@@ -289,7 +290,7 @@ def _render_landing_page() -> None:
                 <div>
                     <strong>📄 One-Click Committee Reports</strong>
                     <p style="margin: 0.25rem 0 0 0; font-size: 0.92rem;">
-                        Export polished PDF summaries and Excel workbooks for board reviews in a single click.
+                        Export polished Excel workbooks for board reviews in a single click.
                     </p>
                 </div>
             </div>
@@ -545,6 +546,8 @@ def main() -> None:
         st.caption(f"Signed in as **{auth_user.full_name}**")
         st.caption(f"Role: **{auth_user.role.value.upper()}**")
 
+    st.session_state["pulse_notifications"] = []
+
     with get_db_session() as session:
         if auth_user.role == UserRole.ATHLETE:
             render_athlete_view(session, auth_user)
@@ -561,16 +564,67 @@ def main() -> None:
     with st.sidebar:
         with st.container():
             st.divider()
+            notifs = st.session_state.get("pulse_notifications", [])
+            is_dark_mode = bool(st.session_state.get("pulse_dark_mode", False))
 
-            _render_theme_toggle("sidebar")
+            col_notif, col_theme, col_signout = st.columns(3)
 
-            if st.button(
-                "Sign Out",
-                use_container_width=True,
-            ):
-                st.session_state.pop("pulse_jwt", None)
-                st.session_state["show_login"] = False
-                st.rerun()
+            with col_notif:
+                with st.popover(
+                    f"🔔 {len(notifs)}" if notifs else "🔔",
+                    use_container_width=True,
+                ):
+                    if notifs:
+                        for level, msg in notifs:
+                            if level == "warning":
+                                st.warning(msg)
+                            else:
+                                st.info(msg)
+                    else:
+                        st.info("No active notifications.")
+
+                    if auth_user.role == UserRole.COMMITTEE:
+                        with get_db_session() as s_notif:
+                            pending_ath = list(
+                                s_notif.scalars(
+                                    select(User)
+                                    .where(
+                                        User.role == UserRole.ATHLETE,
+                                        User.is_active.is_(False),
+                                    )
+                                    .order_by(User.created_at.desc())
+                                )
+                            )
+                            for p_user in pending_ath:
+                                if st.button(f"Approve {p_user.full_name}", key=f"notif_approve_{p_user.id}", use_container_width=True):
+                                    p_user.is_active = True
+                                    s_notif.commit()
+                                    st.rerun()
+                                if st.button(f"Reject {p_user.full_name}", key=f"notif_reject_{p_user.id}", use_container_width=True):
+                                    s_notif.delete(p_user)
+                                    s_notif.commit()
+                                    st.rerun()
+
+            with col_theme:
+                if st.button(
+                    "☀️" if is_dark_mode else "🌙",
+                    key="theme_toggle_sidebar",
+                    help="Toggle Dark / Light Theme",
+                    use_container_width=True,
+                ):
+                    st.session_state["pulse_dark_mode"] = not is_dark_mode
+                    st.rerun()
+
+            with col_signout:
+                if st.button(
+                    "⏻",
+                    key="sidebar_sign_out",
+                    help="Sign Out",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop("pulse_jwt", None)
+                    st.session_state["show_login"] = False
+                    st.rerun()
 
 
 if __name__ == "__main__":

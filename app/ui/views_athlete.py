@@ -83,10 +83,9 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
     nav_page = st.sidebar.radio(
         "Navigation",
         [
-            "Score & Evidence",
             "Attendance Calendar",
+            "Score & Evidence",
             "Tournaments",
-            "Notifications",
             "Weekly Progress",
             "Timeline & Plan",
             "AI Mentor",
@@ -108,6 +107,33 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             )
         )
     )
+    unjoined_tournaments = [t for t in scheduled_tournaments if t.id not in joined_ids]
+    missing_monthly = latest_score is None or latest_score.review_month != current_month
+    notifs = []
+    for n in active_notices:
+        notifs.append((
+            "warning",
+            f"📢 **Committee Notice to Coach ({format_review_month(n.review_month)}):** "
+            f"{n.message} *(Issued {format_local_datetime(n.created_at)})*",
+        ))
+    for t in unjoined_tournaments:
+        notifs.append((
+            "info",
+            f"🏆 **Tournament Scheduled:** {t.name} ({t.field}) on "
+            f"{t.tournament_date.strftime('%d/%m/%Y')}",
+        ))
+    if missing_monthly:
+        notifs.append((
+            "info",
+            f"⏳ **Missing Data Alert:** Your coach has not yet entered your {current_month} monthly scores. "
+            "You will not be penalized while awaiting coach submission.",
+        ))
+    if early_warn["is_early_warning"]:
+        notifs.append((
+            "warning",
+            f"⚠️ **Early Warning:** {early_warn['reason']}.",
+        ))
+    st.session_state["pulse_notifications"] = notifs
 
     if nav_page == "Score & Evidence":
         c1, c2, c3, c4 = st.columns(4)
@@ -138,10 +164,9 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             ev = get_parameter_evidence(
                 session, profile.id, param_map[chosen_param_label], latest_score.review_month
             )
-            e1, e2, e3 = st.columns(3)
+            e1, e2 = st.columns(2)
             e1.metric("Parameter Score", f"{ev['raw_score']:.0f} / 100")
             e2.metric("Weighted Points", f"{ev['weighted_points']:.1f} / {ev['weight_pct']}")
-            e3.metric("30d Attendance", f"{ev['attendance_rate_pct']:.1f}%")
             st.info(f"**Coach Summary:** {ev['coach_summary']}")
             if ev["weekly_evidence"]:
                 render_wrapped_table(
@@ -387,46 +412,6 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
         else:
             st.info("No tournament games scored by your coach yet.")
 
-    elif nav_page == "Notifications":
-        st.subheader("🔔 Notifications")
-        has_notifications = False
-
-        for n in active_notices:
-            has_notifications = True
-            st.warning(
-                f"📢 **Committee Notice to Coach ({format_review_month(n.review_month)}):** "
-                f"{n.message} *(Issued {format_local_datetime(n.created_at)})*"
-            )
-
-        for t in scheduled_tournaments:
-            if t.id not in joined_ids:
-                has_notifications = True
-                st.info(
-                    f"🏆 **Tournament Scheduled:** {t.name} ({t.field}) on "
-                    f"{t.tournament_date.strftime('%d/%m/%Y')} — Open Tournaments in the sidebar to join."
-                )
-
-        if latest_score is None or latest_score.review_month != current_month:
-            has_notifications = True
-            st.info(
-                f"⏳ **Missing Data Alert:** Your coach has not yet entered your {current_month} monthly scores. "
-                "You will not be penalized while awaiting coach submission."
-            )
-
-        if early_warn["is_early_warning"]:
-            has_notifications = True
-            st.markdown(
-                f"""
-                <div class="pulse-card-warning">
-                    <strong>⚠️ Early Warning:</strong> {early_warn['reason']}.
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-        if not has_notifications:
-            st.info("No active notifications.")
-
     elif nav_page == "Weekly Progress":
         require_permission(auth_user, Permission.LOG_ATHLETE_WEEKLY_PROGRESS)
         st.subheader("Submit Weekly Progress Check-in")
@@ -434,7 +419,12 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
         with st.form("athlete_weekly_form"):
             w_col1, w_col2, w_col3 = st.columns(3)
             with w_col1:
-                wk_date = st.date_input("Week Starting", value=default_monday, format="DD/MM/YYYY")
+                week_range = st.date_input(
+                    "Select Week (Start – End)",
+                    value=(default_monday, default_monday + timedelta(days=6)),
+                    format="DD/MM/YYYY",
+                )
+                wk_date = week_range[0] if isinstance(week_range, (tuple, list)) and week_range else default_monday
             with w_col2:
                 load_hours = st.number_input("Weekly Training Hours", min_value=0.0, max_value=60.0, value=12.0, step=0.5)
             with w_col3:

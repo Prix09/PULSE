@@ -600,6 +600,7 @@ class TournamentEntry(Base):
             "athlete_id",
             name="uq_tournament_entry",
         ),
+        {"extend_existing": True},
     )
 
     id: Mapped[int] = mapped_column(

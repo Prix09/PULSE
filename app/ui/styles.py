@@ -161,28 +161,44 @@ def apply_pulse_theme() -> None:
             color: #25324B !important;
             background-color: rgba(246, 244, 251, 0.92) !important;
         }}
-        section[data-testid="stSidebar"] .stButton > button {{
-            background: linear-gradient(135deg, {PALETTE['sunset_peach']} 0%, {PALETTE['sunset_peach_deep']} 100%) !important;
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button {{
+            background: linear-gradient(135deg, rgba(91, 143, 185, 0.68) 0%, rgba(63, 109, 150, 0.88) 100%) !important;
             color: #FFFFFF !important;
-            border: 1px solid rgba(255, 255, 255, 0.45) !important;
+            border: 1px solid rgba(182, 208, 226, 0.55) !important;
             border-radius: 8px !important;
-            padding: 0.25rem 0.7rem !important;
-            min-height: 2.05rem !important;
-            font-size: 0.84rem !important;
+            padding: 0 !important;
+            width: 100% !important;
+            min-height: 1.9rem !important;
+            height: 1.9rem !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            line-height: 1 !important;
+            font-size: 0.78rem !important;
             font-weight: 600 !important;
-            box-shadow: 0 3px 10px rgba(232, 116, 84, 0.25) !important;
-            transition: transform 0.2s ease, box-shadow 0.2s ease !important;
+            box-shadow: 0 2px 8px rgba(37, 50, 75, 0.18) !important;
+            transition: background 0.2s ease, transform 0.2s ease !important;
         }}
-        section[data-testid="stSidebar"] .stButton > button p {{
-            font-size: 0.84rem !important;
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button > div,
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button p {{
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            font-size: 0.78rem !important;
+            line-height: 1 !important;
             margin: 0 !important;
+            padding: 0 !important;
         }}
-        section[data-testid="stSidebar"] .stButton > button * {{
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button * {{
             color: #FFFFFF !important;
         }}
-        section[data-testid="stSidebar"] .stButton > button:hover {{
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button:hover {{
+            background: rgba(246, 244, 251, 0.88) !important;
+            border-color: rgba(255, 255, 255, 0.95) !important;
             transform: translateY(-1px) !important;
-            box-shadow: 0 6px 18px rgba(232, 116, 84, 0.45) !important;
+        }}
+        section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] button:hover * {{
+            color: #25324B !important;
         }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label {{
             padding: 0.28rem 0.4rem !important;

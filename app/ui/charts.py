@@ -98,21 +98,22 @@ def build_points_earned_vs_possible_bars(score_obj) -> go.Figure:
         yaxis=dict(
             autorange="reversed",
             automargin=True,
-            tickfont=dict(color=font_color),
+            tickfont=dict(color=font_color, family='"Source Sans Pro", sans-serif'),
+            ticksuffix="\u00a0\u00a0\u00a0",
         ),
         paper_bgcolor=paper_bg,
         plot_bgcolor=plot_bg,
         font=dict(
-            family='"Source Sans Pro", "Segoe UI", sans-serif',
+            family='"Source Sans Pro", sans-serif',
             color=font_color,
         ),
         legend=dict(
             orientation="h",
             yanchor="top",
-            y=-0.28,
-            xanchor="center",
-            x=0.5,
-            font=dict(color=font_color),
+            y=-0.26,
+            xanchor="right",
+            x=1.0,
+            font=dict(size=11, color=font_color),
         ),
         height=360,
         margin=dict(l=20, r=40, t=55, b=75),
@@ -276,7 +277,7 @@ def build_attendance_calendar(
         week_hover = []
 
         week_labels.append(
-            f"Wk {current_date.strftime('%d/%m/%Y')}"
+            current_date.strftime("%d/%m/%Y")
         )
 
         for _ in range(7):
@@ -304,8 +305,8 @@ def build_attendance_calendar(
         hover_labels.append(week_hover)
 
     colorscale = [
-        [0.00, "#ECE8F6"],
-        [0.20, "#ECE8F6"],
+        [0.00, "#E2E8F0"],
+        [0.20, "#E2E8F0"],
         [0.20, "#E87454"],
         [0.40, "#E87454"],
         [0.40, "#F6C270"],
@@ -339,7 +340,7 @@ def build_attendance_calendar(
             text=(
                 "Attendance Calendar "
                 "(Deep Blue = Present • Powder Blue = Excused "
-                "• Amber = Late • Peach = Absent)"
+                "• Amber = Late • Peach = Absent • Grey = No Log)"
             ),
             x=0.0,
             xanchor="left",
@@ -430,12 +431,13 @@ def build_cohort_comparison_chart(rows: list[dict]) -> go.Figure:
         ),
         yaxis=dict(
             automargin=True,
-            tickfont=dict(color=font_color),
+            tickfont=dict(color=font_color, family='"Source Sans Pro", sans-serif'),
+            ticksuffix="\u00a0\u00a0\u00a0",
         ),
         paper_bgcolor=paper_bg,
         plot_bgcolor=plot_bg,
         font=dict(
-            family='"Source Sans Pro", "Segoe UI", sans-serif',
+            family='"Source Sans Pro", sans-serif',
             color=font_color,
         ),
         height=max(320, len(dataframe) * 34),
