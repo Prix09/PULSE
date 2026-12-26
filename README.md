@@ -129,5 +129,3 @@ PULSE/
    venv\Scripts\python.exe -m streamlit run streamlit_app.py
    ```
    Open the link in your browser.
-   ```
-Deployed :- https://tmuodvaw9ntcxdqurgte2r.streamlit.app/
