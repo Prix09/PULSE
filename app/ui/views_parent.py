@@ -164,7 +164,7 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
         with chart_col1:
             st.plotly_chart(
                 build_points_earned_vs_possible_bars(selected_score),
-                use_container_width=True,
+                width="stretch",
                 theme=None,
                 config={"displayModeBar": False},
             )
@@ -172,7 +172,7 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
         with chart_col2:
             st.plotly_chart(
                 build_monthly_trend_chart(monthly_scores),
-                use_container_width=True,
+                width="stretch",
                 theme=None,
             )
 
@@ -226,13 +226,13 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
                         for a in month_att
                     ]
                 )
-                st.dataframe(att_df, use_container_width=True, hide_index=True)
+                st.dataframe(att_df, width="stretch", hide_index=True)
             else:
                 st.info(f"No attendance logs for {chosen_att_label}.")
 
         st.plotly_chart(
             build_attendance_calendar(all_attendance[:35], days=28),
-            use_container_width=True,
+            width="stretch",
             theme=None,
         )
 
@@ -253,7 +253,7 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
             }
             for e in child_entries
         ]
-        st.dataframe(pd.DataFrame(tourn_rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(tourn_rows), width="stretch", hide_index=True)
 
     improvement_plans = list(
         session.scalars(

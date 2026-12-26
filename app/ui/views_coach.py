@@ -501,7 +501,7 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
         st.subheader(f"Athlete Roster ({format_review_month(review_month)})")
         st.dataframe(
             pd.DataFrame(roster_rows),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -590,7 +590,7 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                     if st.button(
                         "✅ Confirm",
                         key=f"confirm_att_{att.id}",
-                        use_container_width=True,
+                        width="stretch",
                     ):
                         att.is_confirmed = True
                         session.commit()
@@ -742,7 +742,7 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                         for e in coach_entries
                     ]
                 )
-                st.dataframe(part_df, use_container_width=True, hide_index=True)
+                st.dataframe(part_df, width="stretch", hide_index=True)
         else:
             st.info("No tournaments scheduled by the committee yet.")
 

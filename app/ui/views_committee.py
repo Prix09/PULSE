@@ -149,7 +149,7 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                         if st.button(
                             "📢 Notify Coach",
                             key=f"notify_coach_{alert['athlete_id']}",
-                            use_container_width=True,
+                            width="stretch",
                         ):
                             athlete = session.get(
                                 AthleteProfile,
@@ -265,7 +265,7 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
 
             st.dataframe(
                 table_df,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -288,7 +288,7 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
 
             st.plotly_chart(
                 build_cohort_comparison_chart(chart_rows),
-                use_container_width=True,
+                width="stretch",
                 theme=None,
             )
 
@@ -619,7 +619,7 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                     ]
                     st.dataframe(
                         pd.DataFrame(entry_rows),
-                        use_container_width=True,
+                        width="stretch",
                         hide_index=True,
                     )
                 else:

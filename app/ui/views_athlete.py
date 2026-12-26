@@ -152,11 +152,11 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
         if latest_score:
             col_left, col_right = st.columns(2)
             with col_left:
-                st.plotly_chart(build_points_earned_vs_possible_bars(latest_score), use_container_width=True, theme=None, config={"displayModeBar": False})
+                st.plotly_chart(build_points_earned_vs_possible_bars(latest_score), width="stretch", theme=None, config={"displayModeBar": False})
             with col_right:
-                st.plotly_chart(build_tier_milestone_gauge(latest_score), use_container_width=True, theme=None, config={"displayModeBar": False})
+                st.plotly_chart(build_tier_milestone_gauge(latest_score), width="stretch", theme=None, config={"displayModeBar": False})
 
-            st.plotly_chart(build_monthly_trend_chart(scores), use_container_width=True, theme=None)
+            st.plotly_chart(build_monthly_trend_chart(scores), width="stretch", theme=None)
 
             st.subheader("🔍 Evidence Behind Each Score")
             param_map = {f"{label} ({int(w*100)}%)": key for key, (label, w) in SCORING_WEIGHTS.items()}
@@ -196,7 +196,7 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
                 .limit(35)
             )
         )
-        st.plotly_chart(build_attendance_calendar(recent_att_28, days=28), use_container_width=True, theme=None)
+        st.plotly_chart(build_attendance_calendar(recent_att_28, days=28), width="stretch", theme=None)
 
         st.subheader("📝 Log My Daily Attendance")
         with st.form("athlete_self_attendance_form"):
@@ -360,15 +360,15 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
                 with t_col2:
                     if entry and entry.withdrawn:
                         if not entry.withdraw_reason:
-                            if st.button("Write Reason", key=f"open_reason_{t.id}", use_container_width=True):
+                            if st.button("Write Reason", key=f"open_reason_{t.id}", width="stretch"):
                                 st.session_state[f"show_withdraw_reason_{t.id}"] = True
                     elif entry:
-                        if st.button("Joined", key=f"withdraw_tourn_{t.id}", use_container_width=True):
+                        if st.button("Joined", key=f"withdraw_tourn_{t.id}", width="stretch"):
                             entry.withdrawn = True
                             session.commit()
                             st.rerun()
                     else:
-                        if st.button("Join Tournament", key=f"join_tourn_{t.id}", use_container_width=True):
+                        if st.button("Join Tournament", key=f"join_tourn_{t.id}", width="stretch"):
                             session.add(
                                 TournamentEntry(
                                     tournament_id=t.id,

@@ -59,7 +59,7 @@ def _render_theme_toggle(key_suffix: str) -> None:
     if st.button(
         button_label,
         key=f"theme_toggle_{key_suffix}",
-        use_container_width=True,
+        width="stretch",
     ):
         st.session_state["pulse_dark_mode"] = not is_dark_mode
         st.rerun()
@@ -95,7 +95,7 @@ def _render_landing_page() -> None:
         if st.button(
             "Sign In →",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state["show_login"] = True
             st.rerun()
@@ -183,7 +183,7 @@ def _render_landing_page() -> None:
             if image_path.exists():
                 st.image(
                     str(image_path),
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             st.markdown(
@@ -306,7 +306,7 @@ def _render_landing_page() -> None:
         if st.button(
             "Enter PULSE Portal →",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key="landing_cta",
         ):
             st.session_state["show_login"] = True
@@ -353,7 +353,7 @@ def _render_login_screen() -> None:
                 submitted = st.form_submit_button(
                     "Sign In",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                 )
 
                 if submitted:
@@ -480,7 +480,7 @@ def _render_login_screen() -> None:
                 if st.form_submit_button(
                     "Create Account & Sign In",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     if register_password != confirm_password:
                         st.error("Passwords do not match.")
@@ -572,7 +572,7 @@ def main() -> None:
             with col_notif:
                 with st.popover(
                     f"🔔 {len(notifs)}" if notifs else "🔔",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     if notifs:
                         for level, msg in notifs:
@@ -596,11 +596,11 @@ def main() -> None:
                                 )
                             )
                             for p_user in pending_ath:
-                                if st.button(f"Approve {p_user.full_name}", key=f"notif_approve_{p_user.id}", use_container_width=True):
+                                if st.button(f"Approve {p_user.full_name}", key=f"notif_approve_{p_user.id}", width="stretch"):
                                     p_user.is_active = True
                                     s_notif.commit()
                                     st.rerun()
-                                if st.button(f"Reject {p_user.full_name}", key=f"notif_reject_{p_user.id}", use_container_width=True):
+                                if st.button(f"Reject {p_user.full_name}", key=f"notif_reject_{p_user.id}", width="stretch"):
                                     s_notif.delete(p_user)
                                     s_notif.commit()
                                     st.rerun()
@@ -610,7 +610,7 @@ def main() -> None:
                     "☀️" if is_dark_mode else "🌙",
                     key="theme_toggle_sidebar",
                     help="Toggle Dark / Light Theme",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     st.session_state["pulse_dark_mode"] = not is_dark_mode
                     st.rerun()
@@ -620,7 +620,7 @@ def main() -> None:
                     "⏻",
                     key="sidebar_sign_out",
                     help="Sign Out",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     st.session_state.pop("pulse_jwt", None)
                     st.session_state["show_login"] = False
