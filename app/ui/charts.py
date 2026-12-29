@@ -5,6 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from app.config import format_review_month
 from app.models import AttendanceStatus
 from app.scoring import FLAG_THRESHOLD, SCORING_WEIGHTS
 from app.ui.styles import PALETTE
@@ -82,10 +83,11 @@ def build_points_earned_vs_possible_bars(score_obj) -> go.Figure:
 
     fig.update_layout(
         title=dict(
-            text="Points Earned vs. Points Possible",
-            x=0.0,
+            text="<b>Points Earned vs. Points Possible</b>",
+            x=0.5,
+            xanchor="center",
             y=0.96,
-            font=dict(color=font_color),
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
         ),
         barmode="overlay",
         xaxis=dict(
@@ -172,7 +174,8 @@ def build_monthly_trend_chart(monthly_scores: list) -> go.Figure:
             fillcolor=color,
             line_width=0,
             annotation_text=label,
-            annotation_position=position,
+            annotation_position="top right" if lower >= 50 else "bottom right",
+            annotation_font_size=10,
         )
 
     marker_colors = [
@@ -206,10 +209,10 @@ def build_monthly_trend_chart(monthly_scores: list) -> go.Figure:
 
     fig.update_layout(
         title=dict(
-            text="Monthly Score Trajectory Across Decision Tiers",
-            x=0.0,
-            xanchor="left",
-            font=dict(color=font_color),
+            text="<b>Monthly Score Trajectory Across Decision Tiers</b>",
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
         ),
         yaxis=dict(
             range=[0, 105],
@@ -231,7 +234,7 @@ def build_monthly_trend_chart(monthly_scores: list) -> go.Figure:
             color=font_color,
         ),
         height=340,
-        margin=dict(l=55, r=20, t=52, b=45),
+        margin=dict(l=55, r=30, t=55, b=48),
         showlegend=False,
     )
 
@@ -338,13 +341,13 @@ def build_attendance_calendar(
     fig.update_layout(
         title=dict(
             text=(
-                "Attendance Calendar "
+                "<b>Attendance Calendar</b> "
                 "(Deep Blue = Present • Powder Blue = Excused "
                 "• Amber = Late • Peach = Absent • Grey = No Log)"
             ),
-            x=0.0,
-            xanchor="left",
-            font=dict(size=13, color=font_color),
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=13, color=font_color),
         ),
         xaxis=dict(
             automargin=True,
@@ -405,22 +408,26 @@ def build_cohort_comparison_chart(rows: list[dict]) -> go.Figure:
         line_dash="dash",
         line_color=PALETTE["sunset_peach_deep"],
         annotation_text="Flag < 65",
+        annotation_position="top left",
+        annotation_font_size=10,
     )
     fig.add_vline(
         x=80,
         line_dash="dot",
         line_color=PALETTE["powder_blue_deep"],
         annotation_text="Continue > 80",
+        annotation_position="top right",
+        annotation_font_size=10,
     )
 
     paper_bg, plot_bg, font_color = _chart_theme()
 
     fig.update_layout(
         title=dict(
-            text="Cohort Composite Scores & Governance Thresholds",
-            x=0.0,
-            xanchor="left",
-            font=dict(color=font_color),
+            text="<b>Cohort Composite Scores & Governance Thresholds</b>",
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
         ),
         xaxis=dict(
             range=[0, 105],
@@ -478,8 +485,8 @@ def build_tier_milestone_gauge(score_obj) -> go.Figure:
                 "font": {"size": 13},
             },
             title={
-                "text": "Distance to Next Scholarship Milestone",
-                "font": {"size": 15, "color": font_color},
+                "text": "<b>Distance to Next Scholarship Milestone</b>",
+                "font": {"family": '"Poppins", "DM Sans", sans-serif', "size": 15, "color": font_color},
             },
             gauge={
                 "axis": {
@@ -530,6 +537,211 @@ def build_tier_milestone_gauge(score_obj) -> go.Figure:
         ),
         height=360,
         margin=dict(l=35, r=35, t=60, b=20),
+    )
+
+    return fig
+
+
+def build_weekly_improvement_chart(weekly_rows: list) -> go.Figure:
+    by_week: dict = {}
+    for w in weekly_rows:
+        by_week.setdefault(w.week_start_date, []).append(float(w.self_rating))
+
+    ordered_weeks = sorted(by_week.keys())
+    week_labels = [wk.strftime("%d/%m/%Y") for wk in ordered_weeks]
+    ratings = [round(sum(by_week[wk]) / len(by_week[wk]), 1) for wk in ordered_weeks]
+
+    bar_colors = [
+        PALETTE["powder_blue_deep"] if r >= 7.5 else PALETTE["sunset_peach_deep"]
+        for r in ratings
+    ]
+
+    fig = go.Figure(
+        go.Bar(
+            x=week_labels,
+            y=ratings,
+            marker_color=bar_colors,
+            text=[f"{r:.1f}/10" for r in ratings],
+            textposition="outside",
+            cliponaxis=False,
+            name="Weekly Rating",
+        )
+    )
+
+    paper_bg, plot_bg, font_color = _chart_theme()
+
+    fig.update_layout(
+        title=dict(
+            text="<b>Weekly Improvement Trend</b>",
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
+        ),
+        xaxis=dict(
+            title="Week Starting",
+            type="category",
+            automargin=True,
+            tickfont=dict(color=font_color),
+            title_font=dict(color=font_color),
+        ),
+        yaxis=dict(
+            range=[0, 11.5],
+            title="Rating (1–10)",
+            automargin=True,
+            tickfont=dict(color=font_color),
+            title_font=dict(color=font_color),
+        ),
+        paper_bgcolor=paper_bg,
+        plot_bgcolor=plot_bg,
+        font=dict(
+            family='"Source Sans Pro", sans-serif',
+            color=font_color,
+        ),
+        height=340,
+        margin=dict(l=55, r=30, t=55, b=48),
+        showlegend=False,
+    )
+
+    return fig
+
+
+def build_attendance_comparison_chart(rows: list[dict]) -> go.Figure:
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return go.Figure()
+    df = df.sort_values("attendance_pct", ascending=False)
+    bar_colors = [
+        PALETTE["sunset_peach_deep"] if pct < 75 else PALETTE["powder_blue_deep"]
+        for pct in df["attendance_pct"]
+    ]
+    fig = go.Figure(
+        go.Bar(
+            x=df["athlete_name"],
+            y=df["attendance_pct"],
+            marker_color=bar_colors,
+            text=[f"{pct:.1f}%" for pct in df["attendance_pct"]],
+            textposition="outside",
+            cliponaxis=False,
+        )
+    )
+    fig.add_hline(
+        y=75,
+        line_dash="dash",
+        line_color=PALETTE["sunset_peach_deep"],
+        annotation_text="75% Target",
+        annotation_position="top right",
+        annotation_font_size=10,
+    )
+    paper_bg, plot_bg, font_color = _chart_theme()
+    fig.update_layout(
+        title=dict(
+            text="<b>30-Day Attendance Rate by Athlete</b>",
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
+        ),
+        xaxis=dict(
+            title="Athlete",
+            automargin=True,
+            tickfont=dict(color=font_color),
+            title_font=dict(color=font_color),
+        ),
+        yaxis=dict(
+            range=[0, 114],
+            title="Attendance (%)",
+            automargin=True,
+            tickfont=dict(color=font_color),
+            title_font=dict(color=font_color),
+        ),
+        paper_bgcolor=paper_bg,
+        plot_bgcolor=plot_bg,
+        font=dict(family='"Source Sans Pro", sans-serif', color=font_color),
+        height=320,
+        margin=dict(l=45, r=20, t=52, b=45),
+        showlegend=False,
+    )
+    return fig
+
+
+def build_team_performance_trend_chart(scores_by_athlete: dict[str, list]) -> go.Figure:
+    all_raw_months = sorted(
+        {
+            s.review_month
+            for scores in scores_by_athlete.values()
+            for s in scores
+        }
+    )
+    x_labels = [format_review_month(m) for m in all_raw_months]
+    y_labels = list(scores_by_athlete.keys())[::-1]
+
+    z_matrix = []
+    text_matrix = []
+    for athlete_name in y_labels:
+        score_map = {
+            s.review_month: float(s.composite_score)
+            for s in scores_by_athlete[athlete_name]
+        }
+        z_row = [score_map.get(m, None) for m in all_raw_months]
+        text_row = [f"{v:.1f}" if v is not None else "—" for v in z_row]
+        z_matrix.append(z_row)
+        text_matrix.append(text_row)
+
+    paper_bg, plot_bg, font_color = _chart_theme()
+
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=z_matrix,
+            x=x_labels,
+            y=y_labels,
+            text=text_matrix,
+            texttemplate="%{text}",
+            textfont=dict(size=12, family='"Source Sans Pro", sans-serif'),
+            colorscale=[
+                [0.0, "#F4978E"],
+                [0.64, "#F8AD9D"],
+                [0.65, "#FFD6BA"],
+                [0.79, "#BEE3F8"],
+                [0.80, "#7DA2C7"],
+                [1.0, "#3F6C99"],
+            ],
+            zmin=0,
+            zmax=100,
+            xgap=4,
+            ygap=4,
+            colorbar=dict(
+                title=dict(text="Score", font=dict(color=font_color)),
+                tickfont=dict(color=font_color),
+            ),
+            hovertemplate="%{y} (%{x}): <b>%{text} / 100</b><extra></extra>",
+        )
+    )
+
+    fig.update_layout(
+        title=dict(
+            text="<b>Athletes Performance Trend</b>",
+            x=0.5,
+            xanchor="center",
+            font=dict(family='"Poppins", "DM Sans", sans-serif', size=15, color=font_color),
+        ),
+        xaxis=dict(
+            title="Review Month",
+            side="bottom",
+            automargin=True,
+            tickfont=dict(color=font_color),
+            title_font=dict(color=font_color),
+        ),
+        yaxis=dict(
+            automargin=True,
+            tickfont=dict(color=font_color),
+        ),
+        paper_bgcolor=paper_bg,
+        plot_bgcolor=plot_bg,
+        font=dict(
+            family='"Source Sans Pro", sans-serif',
+            color=font_color,
+        ),
+        height=340,
+        margin=dict(l=110, r=20, t=55, b=55),
     )
 
     return fig

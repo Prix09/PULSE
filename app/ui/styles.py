@@ -123,10 +123,25 @@ def apply_pulse_theme() -> None:
             100% {{ background-position: 0% 50%; }}
         }}
 
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Poppins:wght@600;700&display=swap');
+
         .stApp {{
             background: {p['app_bg']};
             background-attachment: fixed;
             color: {p['text']};
+            font-family: 'DM Sans', 'Source Sans Pro', sans-serif;
+        }}
+        .stApp h1, .stApp h2, .stApp h3, .stApp h4 {{
+            font-family: 'Poppins', 'DM Sans', sans-serif !important;
+            font-weight: 700 !important;
+        }}
+        [data-testid="stMetricLabel"] p {{
+            font-family: 'DM Sans', sans-serif !important;
+            font-weight: 500 !important;
+        }}
+        [data-testid="stMetricValue"] {{
+            font-family: 'DM Sans', sans-serif !important;
+            font-weight: 600 !important;
         }}
         .stApp h2 {{
             font-size: 1.35rem !important;
@@ -509,32 +524,6 @@ def render_status_badge(latest_score, is_early_warning: bool) -> None:
     elif latest_score:
         st.markdown('<span class="pulse-badge-ok">ON TRACK</span>', unsafe_allow_html=True)
         st.caption(latest_score.recommended_category)
-
-
-def render_tournament_table(tourn_list: list) -> None:
-    """Render a wrapped table of tournament results and coach feedback."""
-    t_rows = [
-        {
-            "date": tr.game_date.strftime("%d/%m/%Y"),
-            "tournament": tr.tournament_name,
-            "event": tr.opponent_or_event or "—",
-            "outcome": tr.result_outcome,
-            "score": f"{tr.game_score:.1f} / 100",
-            "feedback": tr.coach_feedback,
-        }
-        for tr in tourn_list
-    ]
-    render_wrapped_table(
-        t_rows,
-        columns=[
-            ("date", "Date"),
-            ("tournament", "Tournament"),
-            ("event", "Game / Event"),
-            ("outcome", "Outcome"),
-            ("score", "Score"),
-            ("feedback", "Coach Feedback"),
-        ],
-    )
 
 
 def render_decision_table(decisions: list) -> None:

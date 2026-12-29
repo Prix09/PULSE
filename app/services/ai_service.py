@@ -11,11 +11,6 @@ def is_groq_configured() -> bool:
     return bool(api_key) and not api_key.startswith("your-")
 
 
-def is_langsmith_configured() -> bool:
-    api_key = get_settings().langsmith_api_key.strip()
-    return bool(api_key) and not api_key.startswith("your-")
-
-
 def _run_groq_prompt(
     system_prompt: str,
     human_template: str,

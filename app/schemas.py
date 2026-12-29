@@ -86,7 +86,7 @@ class CreateUserInput(BaseModel):
     password: str = Field(min_length=6, max_length=128)
     role: UserRole
 
-    sport: str = Field(default="Track & Field", max_length=120)
+    sport: str = Field(default="Badminton", max_length=120)
     age_group: str = Field(default="U18", max_length=64)
     scholarship_tier: str = Field(
         default="Full Scholarship",

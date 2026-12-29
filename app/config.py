@@ -127,3 +127,17 @@ def format_local_datetime(
     )
 
     return local_datetime.strftime(date_format)
+
+
+def split_grade_position_score(
+    grade: str | None,
+    withdrawn: bool = False,
+) -> tuple[str, str]:
+    if withdrawn:
+        return "Withdrawn", "—"
+    if not grade:
+        return "Pending", "—"
+    if "(" in grade and grade.endswith(")"):
+        pos_part, score_part = grade.rsplit("(", 1)
+        return pos_part.strip(), score_part[:-1].strip()
+    return grade.strip(), "—"

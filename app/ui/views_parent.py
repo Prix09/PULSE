@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import Permission, require_permission
-from app.config import format_local_datetime, format_review_month
+from app.config import format_local_datetime, format_review_month, split_grade_position_score
 from app.models import (
     AthleteProfile,
     DailyAttendance,
@@ -14,7 +14,6 @@ from app.models import (
     ScholarshipDecision,
     Tournament,
     TournamentEntry,
-    TournamentResult,
 )
 from app.schemas import AuthenticatedUser
 from app.scoring import estimate_live_commitment_signal, evaluate_early_warning
@@ -29,7 +28,6 @@ from app.ui.styles import (
     render_hero,
     render_month_selector_sidebar,
     render_status_badge,
-    render_tournament_table,
     render_wrapped_table,
 )
 
@@ -238,22 +236,36 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
 
     if child_entries:
         st.subheader("🏆 Tournament Participation & Outcomes")
-        tourn_rows = [
-            {
-                "Tournament": e.tournament.name,
-                "Date": e.tournament.tournament_date.strftime("%d/%m/%Y"),
-                "Field": e.selected_field or e.tournament.field,
-                "Status": "Withdrawn" if e.withdrawn else "Joined",
-                "Outcome / Grade": "Withdrawn" if e.withdrawn else (e.grade or "Pending"),
-                "Coach Review / Reason": (
-                    e.withdraw_reason
-                    if e.withdrawn and e.withdraw_reason
-                    else (e.remarks or "—")
-                ),
-            }
-            for e in child_entries
-        ]
-        st.dataframe(pd.DataFrame(tourn_rows), width="stretch", hide_index=True)
+        tourn_rows = []
+        for e in child_entries:
+            pos_text, score_text = split_grade_position_score(e.grade, e.withdrawn)
+            tourn_rows.append(
+                {
+                    "Tournament": e.tournament.name,
+                    "Date": e.tournament.tournament_date.strftime("%d/%m/%Y"),
+                    "Field": e.selected_field or e.tournament.field,
+                    "Status": "Withdrawn" if e.withdrawn else "Joined",
+                    "Position": pos_text,
+                    "Score": score_text,
+                    "Remarks": (
+                        e.withdraw_reason
+                        if e.withdrawn and e.withdraw_reason
+                        else (e.remarks or "—")
+                    ),
+                }
+            )
+        render_wrapped_table(
+            tourn_rows,
+            columns=[
+                ("Tournament", "Tournament"),
+                ("Date", "Date"),
+                ("Field", "Field"),
+                ("Status", "Status"),
+                ("Position", "Position"),
+                ("Score", "Score"),
+                ("Remarks", "Remarks"),
+            ],
+        )
 
     improvement_plans = list(
         session.scalars(
@@ -302,15 +314,3 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
         render_decision_table(decisions)
     else:
         st.caption("No committee decisions recorded yet.")
-
-    tournament_results = list(
-        session.scalars(
-            select(TournamentResult)
-            .where(TournamentResult.athlete_id == selected_child.id)
-            .order_by(TournamentResult.game_date.desc())
-        )
-    )
-
-    if tournament_results:
-        st.subheader("Tournament & Game Scores")
-        render_tournament_table(tournament_results)

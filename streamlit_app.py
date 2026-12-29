@@ -564,7 +564,9 @@ def main() -> None:
     with st.sidebar:
         with st.container():
             st.divider()
-            notifs = st.session_state.get("pulse_notifications", [])
+            all_notifs = st.session_state.get("pulse_notifications", [])
+            read_notifs = st.session_state.setdefault("pulse_read_notifs", set())
+            notifs = [(lvl, m) for lvl, m in all_notifs if m not in read_notifs]
             is_dark_mode = bool(st.session_state.get("pulse_dark_mode", False))
 
             col_notif, col_theme, col_signout = st.columns(3)
@@ -575,6 +577,9 @@ def main() -> None:
                     width="stretch",
                 ):
                     if notifs:
+                        if st.button("Mark All as Read", key="mark_all_read"):
+                            read_notifs.update(m for _, m in notifs)
+                            st.rerun()
                         for level, msg in notifs:
                             if level == "warning":
                                 st.warning(msg)

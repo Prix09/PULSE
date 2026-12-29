@@ -11,10 +11,14 @@ from app.models import (
     AthleteContextNote,
     AthleteProfile,
     AttendanceStatus,
+    Complaint,
     DailyAttendance,
     ImprovementPlanItem,
     MonthlyScore,
     ScholarshipDecision,
+    Tournament,
+    TournamentEntry,
+    TournamentResult,
     User,
     UserRole,
     WeeklyProgress,
@@ -63,6 +67,7 @@ def seed_database(session: Session) -> bool:
         full_name="Coach Elena Vance",
         password_hash=password_hash,
         role=UserRole.COACH,
+        sport="Badminton",
     )
 
     committee = User(
@@ -74,14 +79,14 @@ def seed_database(session: Session) -> bool:
 
     parent1 = User(
         email="parent.maya@pulse.org",
-        full_name="Priya Lin (Parent)",
+        full_name="Priya Lin",
         password_hash=password_hash,
         role=UserRole.PARENT,
     )
 
     parent2 = User(
         email="parent.liam@pulse.org",
-        full_name="David Okafor (Parent)",
+        full_name="David Okafor",
         password_hash=password_hash,
         role=UserRole.PARENT,
     )
@@ -93,7 +98,7 @@ def seed_database(session: Session) -> bool:
         {
             "email": "athlete@pulse.org",
             "name": "Maya Lin",
-            "sport": "Track & Field (400m)",
+            "sport": "Badminton",
             "age_group": "U18",
             "tier": "Full Scholarship",
             "parent_id": parent1.id,
@@ -104,7 +109,7 @@ def seed_database(session: Session) -> bool:
                 + [AttendanceStatus.LATE, AttendanceStatus.PRESENT]
             ),
             "summary": (
-                "Consistent personal bests in 400m splits; "
+                "Consistent personal bests in singles match play; "
                 "exemplary training discipline."
             ),
             "context_note": None,
@@ -113,7 +118,7 @@ def seed_database(session: Session) -> bool:
         {
             "email": "liam@pulse.org",
             "name": "Liam Okafor",
-            "sport": "Swimming (200m Freestyle)",
+            "sport": "Badminton",
             "age_group": "U17",
             "tier": "Full Scholarship",
             "parent_id": parent2.id,
@@ -126,25 +131,25 @@ def seed_database(session: Session) -> bool:
             ),
             "summary": (
                 "Recovering from minor ankle sprain; "
-                "race-pace volume dipped over past 3 weeks."
+                "court-agility volume dipped over past 3 weeks."
             ),
             "context_note": (
                 "Injury",
                 "Managed a mild ankle sprain with team physio; "
-                "cleared for full kick sets next week.",
+                "cleared for full footwork drills next week.",
             ),
             "plan": (
-                "Rebuild 200m aerobic threshold",
+                "Rebuild 3-set match stamina",
                 "Training Commitment & Consistency",
                 21,
                 "In Progress",
-                "Completed 4/5 morning swim blocks this week.",
+                "Completed 4/5 morning court blocks this week.",
             ),
         },
         {
             "email": "sofia@pulse.org",
             "name": "Sofia Alvarez",
-            "sport": "Tennis",
+            "sport": "Badminton",
             "age_group": "U16",
             "tier": "Partial Scholarship",
             "parent_id": parent1.id,
@@ -175,7 +180,7 @@ def seed_database(session: Session) -> bool:
         {
             "email": "noah@pulse.org",
             "name": "Noah Bennett",
-            "sport": "Basketball",
+            "sport": "Badminton",
             "age_group": "U18",
             "tier": "Full Scholarship",
             "parent_id": parent2.id,
@@ -206,7 +211,7 @@ def seed_database(session: Session) -> bool:
         {
             "email": "zara@pulse.org",
             "name": "Zara Patel",
-            "sport": "Gymnastics",
+            "sport": "Badminton",
             "age_group": "U16",
             "tier": "Full Scholarship",
             "parent_id": parent1.id,
@@ -217,7 +222,7 @@ def seed_database(session: Session) -> bool:
                 + [AttendanceStatus.EXCUSED]
             ),
             "summary": (
-                "Strong apparatus progression; "
+                "Strong net-play and smash progression; "
                 "awaiting coach monthly submission."
             ),
             "context_note": None,
@@ -454,6 +459,92 @@ def seed_database(session: Session) -> bool:
                     latest_checkin=latest_checkin,
                 )
             )
+
+    seeded_athletes = list(session.scalars(select(AthleteProfile).order_by(AthleteProfile.id.asc())))
+    if len(seeded_athletes) >= 2:
+        session.add_all(
+            [
+                Complaint(
+                    athlete_id=seeded_athletes[0].id,
+                    category="Equipment",
+                    subject="Shuttlecock supply low",
+                    description="Practice court needs fresh shuttlecocks for evening drills.",
+                    send_to_committee=False,
+                    status="Open",
+                ),
+                Complaint(
+                    athlete_id=seeded_athletes[1].id,
+                    category="Facility",
+                    subject="Court lighting flicker",
+                    description="Court 2 overhead lights flicker during evening sessions.",
+                    send_to_committee=True,
+                    status="Open",
+                ),
+            ]
+        )
+
+    if len(seeded_athletes) >= 3:
+        t1 = Tournament(
+            name="Regional Badminton Tournament",
+            field="Badminton",
+            tournament_date=today - timedelta(days=2),
+            registration_deadline=today - timedelta(days=3),
+            is_closed=True,
+            created_by_id=committee.id,
+        )
+        t2 = Tournament(
+            name="Inter Academy Cup 2026",
+            field="Badminton",
+            tournament_date=today + timedelta(days=1),
+            registration_deadline=today,
+            is_closed=False,
+            created_by_id=committee.id,
+        )
+        session.add_all([t1, t2])
+        session.flush()
+
+        session.add_all(
+            [
+                TournamentEntry(
+                    tournament_id=t1.id,
+                    athlete_id=seeded_athletes[2].id,
+                    selected_field="Badminton",
+                    withdrawn=False,
+                    grade="Loss (45/100)",
+                    remarks="Need more footwork and net-recovery practice.",
+                    coach_id=coach.id,
+                ),
+                TournamentResult(
+                    athlete_id=seeded_athletes[2].id,
+                    coach_id=coach.id,
+                    tournament_name=t1.name,
+                    game_date=t1.tournament_date,
+                    opponent_or_event="Central High",
+                    result_outcome="Loss",
+                    game_score=45.0,
+                    coach_feedback="Need more footwork and net-recovery practice.",
+                ),
+                TournamentEntry(
+                    tournament_id=t2.id,
+                    athlete_id=seeded_athletes[2].id,
+                    selected_field="Badminton",
+                    withdrawn=False,
+                    grade="3rd Place (65/100)",
+                    remarks="Good rally control; tighten backhand defense.",
+                    coach_id=coach.id,
+                ),
+                TournamentResult(
+                    athlete_id=seeded_athletes[2].id,
+                    coach_id=coach.id,
+                    tournament_name=t2.name,
+                    game_date=t2.tournament_date,
+                    opponent_or_event="Central High",
+                    result_outcome="3rd Place",
+                    game_score=65.0,
+                    coach_feedback="Good rally control; tighten backhand defense.",
+                ),
+            ]
+        )
 
     logger.info("Seeded initial PULSE demo dataset.")
 

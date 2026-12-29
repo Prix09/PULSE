@@ -62,6 +62,9 @@ class User(Base):
     role: Mapped[UserRole] = mapped_column(
         Enum(UserRole), nullable=False, index=True
     )
+    sport: Mapped[str | None] = mapped_column(
+        String(120), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )
@@ -576,6 +579,12 @@ class Tournament(Base):
     tournament_date: Mapped[date] = mapped_column(
         Date, nullable=False, index=True
     )
+    registration_deadline: Mapped[date | None] = mapped_column(
+        Date, nullable=True
+    )
+    is_closed: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
@@ -644,3 +653,36 @@ class TournamentEntry(Base):
     )
     athlete: Mapped["AthleteProfile"] = relationship("AthleteProfile")
     coach: Mapped["User | None"] = relationship("User")
+
+
+class Complaint(Base):
+    __tablename__ = "complaints"
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, index=True
+    )
+    athlete_id: Mapped[int] = mapped_column(
+        ForeignKey("athlete_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    category: Mapped[str] = mapped_column(
+        String(80), nullable=False
+    )
+    subject: Mapped[str] = mapped_column(
+        String(200), nullable=False
+    )
+    description: Mapped[str] = mapped_column(
+        Text, nullable=False
+    )
+    send_to_committee: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(40), default="Open", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    athlete: Mapped["AthleteProfile"] = relationship("AthleteProfile")

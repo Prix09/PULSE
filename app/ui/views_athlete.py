@@ -7,24 +7,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import Permission, require_permission
-from app.config import format_local_datetime, format_review_month
+from app.config import format_local_datetime, format_review_month, split_grade_position_score
 from app.models import (
-    AthleteContextNote,
     AthleteProfile,
     AttendanceIssue,
     AttendanceStatus,
+    Complaint,
     DailyAttendance,
     ImprovementPlanItem,
     MonthlyScore,
     ScholarshipDecision,
     Tournament,
     TournamentEntry,
-    TournamentResult,
     UserRole,
     WeeklyProgress,
 )
 from app.schemas import (
-    AthleteContextNoteInput,
     AuthenticatedUser,
     WeeklyProgressInput,
 )
@@ -50,7 +48,6 @@ from app.ui.styles import (
     render_decision_table,
     render_hero,
     render_status_badge,
-    render_tournament_table,
     render_wrapped_table,
 )
 
@@ -83,10 +80,12 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
     nav_page = st.sidebar.radio(
         "Navigation",
         [
+            "Overview",
             "Attendance Calendar",
             "Score & Evidence",
             "Tournaments",
             "Weekly Progress",
+            "Complaints",
             "Timeline & Plan",
             "AI Mentor",
         ],
@@ -135,20 +134,35 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
         ))
     st.session_state["pulse_notifications"] = notifs
 
-    if nav_page == "Score & Evidence":
-        c1, c2, c3, c4 = st.columns(4)
-        with c1:
-            val = f"{latest_score.composite_score:.1f} / 100" if latest_score else "Pending"
-            st.metric("Current Composite Score", val)
-        with c2:
-            st.metric("30-Day Attendance Rate", f"{signals['attendance_rate_pct']:.1f}%")
-        with c3:
-            st.metric("30-Day Training Hours", f"{signals['total_training_hours_30d']:.1f} hrs")
-        with c4:
+    if nav_page == "Overview":
+        coach_name = profile.coach.full_name if profile.coach else "Unassigned"
+        parent_name = profile.parent.full_name if profile.parent else "Unassigned"
+        current_monday = date.today() - timedelta(days=date.today().weekday())
+        weekly_rows = list(
+            session.scalars(
+                select(WeeklyProgress)
+                .where(
+                    WeeklyProgress.athlete_id == profile.id,
+                    WeeklyProgress.week_start_date < current_monday,
+                )
+                .order_by(WeeklyProgress.week_start_date.asc())
+            )
+        )
+
+        o1, o2, o3 = st.columns(3)
+        o1.metric("Composite Score", f"{latest_score.composite_score:.1f} / 100" if latest_score else "Pending")
+        o2.metric("30-Day Attendance", f"{signals['attendance_rate_pct']:.1f}%")
+        o3.metric("30-Day Training Hours", f"{signals['total_training_hours_30d']:.1f} hours")
+
+        o4, o5, o6 = st.columns(3)
+        o4.metric("Assigned Coach", coach_name)
+        o5.metric("Parent / Guardian", parent_name)
+        with o6:
             if latest_score or early_warn["is_early_warning"]:
                 render_status_badge(latest_score, early_warn["is_early_warning"])
             else:
                 st.metric("Status", "Awaiting Score")
+
         if latest_score:
             col_left, col_right = st.columns(2)
             with col_left:
@@ -156,36 +170,47 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             with col_right:
                 st.plotly_chart(build_tier_milestone_gauge(latest_score), width="stretch", theme=None, config={"displayModeBar": False})
 
-            st.plotly_chart(build_monthly_trend_chart(scores), width="stretch", theme=None)
-
-            st.subheader("🔍 Evidence Behind Each Score")
-            param_map = {f"{label} ({int(w*100)}%)": key for key, (label, w) in SCORING_WEIGHTS.items()}
-            chosen_param_label = st.selectbox("Tap a parameter to inspect its supporting evidence", list(param_map.keys()))
-            ev = get_parameter_evidence(
-                session, profile.id, param_map[chosen_param_label], latest_score.review_month
-            )
-            e1, e2 = st.columns(2)
-            e1.metric("Parameter Score", f"{ev['raw_score']:.0f} / 100")
-            e2.metric("Weighted Points", f"{ev['weighted_points']:.1f} / {ev['weight_pct']}")
-            st.info(f"**Coach Summary:** {ev['coach_summary']}")
-            if ev["weekly_evidence"]:
-                render_wrapped_table(
-                    ev["weekly_evidence"],
-                    columns=[("week", "Week"), ("by", "By"), ("milestones", "Milestones"), ("notes", "Notes")],
-                )
+        if scores:
+            st.plotly_chart(build_monthly_trend_chart(scores), width="stretch", theme=None, config={"displayModeBar": False})
         else:
-            st.info("Your coach has not submitted a monthly evaluation yet.")
+            st.info("No monthly scores yet.")
 
-        decisions = list(
-            session.scalars(
-                select(ScholarshipDecision)
-                .where(ScholarshipDecision.athlete_id == profile.id)
-                .order_by(ScholarshipDecision.review_month.desc())
+    elif nav_page == "Score & Evidence":
+        tab_ev, tab_comm = st.tabs(["🔍 Score Evidence", "🏛️ Committee Decisions"])
+
+        with tab_ev:
+            if latest_score:
+                st.subheader("🔍 Evidence Behind Each Score")
+                param_map = {f"{label} ({int(w*100)}%)": key for key, (label, w) in SCORING_WEIGHTS.items()}
+                chosen_param_label = st.selectbox("Tap a parameter to inspect its supporting evidence", list(param_map.keys()))
+                ev = get_parameter_evidence(
+                    session, profile.id, param_map[chosen_param_label], latest_score.review_month
+                )
+                e1, e2 = st.columns(2)
+                e1.metric("Parameter Score", f"{ev['raw_score']:.0f} / 100")
+                e2.metric("Weighted Points", f"{ev['weighted_points']:.1f} / {ev['weight_pct']}")
+                st.info(f"**Coach Summary:** {ev['coach_summary']}")
+                if ev["weekly_evidence"]:
+                    render_wrapped_table(
+                        ev["weekly_evidence"],
+                        columns=[("week", "Week"), ("by", "By"), ("milestones", "Milestones"), ("notes", "Notes")],
+                    )
+            else:
+                st.info("Your coach has not submitted a monthly evaluation yet.")
+
+        with tab_comm:
+            decisions = list(
+                session.scalars(
+                    select(ScholarshipDecision)
+                    .where(ScholarshipDecision.athlete_id == profile.id)
+                    .order_by(ScholarshipDecision.review_month.desc())
+                )
             )
-        )
-        if decisions:
-            st.subheader("Official Committee Decision Record")
-            render_decision_table(decisions)
+            if decisions:
+                st.subheader("Official Committee Decision Record")
+                render_decision_table(decisions)
+            else:
+                st.info("No committee decisions recorded yet.")
 
     elif nav_page == "Attendance Calendar":
         recent_att_28 = list(
@@ -196,136 +221,102 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
                 .limit(35)
             )
         )
-        st.plotly_chart(build_attendance_calendar(recent_att_28, days=28), width="stretch", theme=None)
+        tab_cal, tab_issue = st.tabs(
+            ["📅 Calendar & Log", "🚩 Raise Issue"]
+        )
 
-        st.subheader("📝 Log My Daily Attendance")
-        with st.form("athlete_self_attendance_form"):
-            a_col1, a_col2, a_col3 = st.columns(3)
-            with a_col1:
-                self_att_date = st.date_input("Date", value=date.today(), max_value=date.today(), format="DD/MM/YYYY")
-            with a_col2:
-                self_att_status = st.selectbox("Status", [s.value for s in AttendanceStatus])
-            with a_col3:
-                self_att_mins = st.number_input("Session Minutes", min_value=0, max_value=600, value=90, step=15)
-            self_att_notes = st.text_input("Notes (Optional)", placeholder="Session summary or reason...")
-            if st.form_submit_button("Submit Attendance (Pending Coach Approval)", type="primary"):
-                existing_att = session.scalar(
-                    select(DailyAttendance).where(
-                        DailyAttendance.athlete_id == profile.id,
-                        DailyAttendance.log_date == self_att_date,
-                    )
-                )
-                if existing_att and existing_att.is_confirmed:
-                    st.error("Attendance for this date is already confirmed by your coach.")
-                elif existing_att:
-                    existing_att.status = AttendanceStatus(self_att_status)
-                    existing_att.session_minutes = int(self_att_mins)
-                    existing_att.notes = self_att_notes.strip()
-                    existing_att.is_confirmed = False
-                    session.commit()
-                    st.success("Attendance updated and sent for coach approval.")
-                    st.rerun()
-                else:
-                    session.add(
-                        DailyAttendance(
-                            athlete_id=profile.id,
-                            log_date=self_att_date,
-                            status=AttendanceStatus(self_att_status),
-                            session_minutes=int(self_att_mins),
-                            rpe_effort=7,
-                            notes=self_att_notes.strip(),
-                            is_confirmed=False,
-                        )
-                    )
-                    session.commit()
-                    st.success("Attendance submitted and awaiting coach confirmation.")
-                    st.rerun()
+        with tab_cal:
+            st.plotly_chart(build_attendance_calendar(recent_att_28, days=28), width="stretch", theme=None)
 
-        st.subheader("🚩 Raise an Attendance Issue")
-        st.caption("You can raise an issue only if you missed logging attendance or if your coach has not confirmed it yet.")
-        with st.form("raise_attendance_issue_form"):
-            i_col1, i_col2 = st.columns(2)
-            with i_col1:
-                issue_date = st.date_input("Attendance Date", value=date.today(), max_value=date.today(), format="DD/MM/YYYY")
-            with i_col2:
-                requested_status = st.selectbox("Requested Correct Status", [s.value for s in AttendanceStatus])
-            issue_reason = st.text_area(
-                "Reason for Correction (Required)",
-                placeholder="Explain why this date was missed or needs confirmation...",
-            )
-            if st.form_submit_button("Submit Attendance Issue", type="primary"):
-                if len(issue_reason.strip()) < 5:
-                    st.error("Please enter a clear reason (at least 5 characters).")
-                else:
-                    existing_rec = session.scalar(
+            st.subheader("📝 Log My Daily Attendance")
+            with st.form("athlete_self_attendance_form"):
+                a_col1, a_col2, a_col3 = st.columns(3)
+                with a_col1:
+                    self_att_date = st.date_input("Date", value=date.today(), max_value=date.today(), format="DD/MM/YYYY")
+                with a_col2:
+                    self_att_status = st.selectbox("Status", [s.value for s in AttendanceStatus])
+                with a_col3:
+                    self_att_mins = st.number_input("Session Minutes", min_value=0, max_value=600, value=90, step=15)
+                self_att_notes = st.text_input("Notes (Optional)", placeholder="Session summary or reason...")
+                if st.form_submit_button("Submit Attendance (Pending Coach Approval)", type="primary"):
+                    existing_att = session.scalar(
                         select(DailyAttendance).where(
                             DailyAttendance.athlete_id == profile.id,
-                            DailyAttendance.log_date == issue_date,
+                            DailyAttendance.log_date == self_att_date,
                         )
                     )
-                    if existing_rec and existing_rec.is_confirmed:
+                    if existing_att and existing_att.is_confirmed:
                         st.error("Attendance for this date is already confirmed by your coach.")
+                    elif existing_att:
+                        existing_att.status = AttendanceStatus(self_att_status)
+                        existing_att.session_minutes = int(self_att_mins)
+                        existing_att.notes = self_att_notes.strip()
+                        existing_att.is_confirmed = False
+                        session.commit()
+                        st.success("Attendance updated and sent for coach approval.")
+                        st.rerun()
                     else:
-                        cur_status = existing_rec.status.value if existing_rec else "Not Logged"
                         session.add(
-                            AttendanceIssue(
+                            DailyAttendance(
                                 athlete_id=profile.id,
-                                log_date=issue_date,
-                                current_status=cur_status,
-                                requested_status=requested_status,
-                                reason=issue_reason.strip(),
-                                is_resolved=False,
+                                log_date=self_att_date,
+                                status=AttendanceStatus(self_att_status),
+                                session_minutes=int(self_att_mins),
+                                rpe_effort=7,
+                                notes=self_att_notes.strip(),
+                                is_confirmed=False,
                             )
                         )
                         session.commit()
-                        st.success(f"Attendance issue raised for {issue_date.strftime('%d/%m/%Y')}.")
+                        st.success("Attendance submitted and awaiting coach confirmation.")
                         st.rerun()
 
-        st.divider()
-        st.subheader("🗣️ Athlete's Side — Attendance & Personal Context")
-        st.caption("Share brief context on injury, exams, or family matters explaining any attendance or schedule impact.")
-        with st.form("athlete_context_form"):
-            cat = st.selectbox("Context Category", ["Injury", "Exams", "Family Matters", "Other"])
-            note_txt = st.text_area("Your Note for Coach & Committee", placeholder="Explain briefly what happened and how you're managing it...")
-            if st.form_submit_button("Submit Context Note", type="primary"):
-                try:
-                    payload = AthleteContextNoteInput(
-                        athlete_id=profile.id,
-                        review_month=current_month,
-                        category=cat,
-                        note=note_txt.strip(),
-                    )
-                    session.add(AthleteContextNote(**payload.model_dump()))
-                    session.commit()
-                    st.success("Context note added for your coach and committee.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Validation error: {exc}")
-
-        notes_list = list(
-            session.scalars(
-                select(AthleteContextNote)
-                .where(AthleteContextNote.athlete_id == profile.id)
-                .order_by(AthleteContextNote.created_at.desc())
-            )
-        )
-        if notes_list:
-            note_records = [
-                {
-                    "month": format_review_month(n.review_month),
-                    "category": n.category,
-                    "note": n.note,
-                }
-                for n in notes_list
-            ]
-            render_wrapped_table(
-                note_records,
-                columns=[("month", "Month"), ("category", "Category"), ("note", "Note")],
-            )
+        with tab_issue:
+            st.subheader("🚩 Raise an Attendance Issue")
+            st.caption("You can raise an issue only if you missed logging attendance or if your coach has not confirmed it yet.")
+            with st.form("raise_attendance_issue_form"):
+                i_col1, i_col2 = st.columns(2)
+                with i_col1:
+                    issue_date = st.date_input("Attendance Date", value=date.today(), max_value=date.today(), format="DD/MM/YYYY")
+                with i_col2:
+                    requested_status = st.selectbox("Requested Correct Status", [s.value for s in AttendanceStatus])
+                issue_reason = st.text_area(
+                    "Reason for Correction (Required)",
+                    placeholder="Explain why this date was missed or needs confirmation...",
+                )
+                if st.form_submit_button("Submit Attendance Issue", type="primary"):
+                    if len(issue_reason.strip()) < 5:
+                        st.error("Please enter a clear reason (at least 5 characters).")
+                    else:
+                        existing_rec = session.scalar(
+                            select(DailyAttendance).where(
+                                DailyAttendance.athlete_id == profile.id,
+                                DailyAttendance.log_date == issue_date,
+                            )
+                        )
+                        if existing_rec and existing_rec.is_confirmed:
+                            st.error("Attendance for this date is already confirmed by your coach.")
+                        else:
+                            cur_status = existing_rec.status.value if existing_rec else "Not Logged"
+                            session.add(
+                                AttendanceIssue(
+                                    athlete_id=profile.id,
+                                    log_date=issue_date,
+                                    current_status=cur_status,
+                                    requested_status=requested_status,
+                                    reason=issue_reason.strip(),
+                                    is_resolved=False,
+                                )
+                            )
+                            session.commit()
+                            st.success(f"Attendance issue raised for {issue_date.strftime('%d/%m/%Y')}.")
+                            st.rerun()
 
     elif nav_page == "Tournaments":
         st.subheader("🏆 Scheduled Tournaments")
+
         if scheduled_tournaments:
+            entries_by_tourn = {}
             for t in scheduled_tournaments:
                 entry = session.scalar(
                     select(TournamentEntry).where(
@@ -333,84 +324,194 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
                         TournamentEntry.athlete_id == profile.id,
                     )
                 )
-                fields_list = [f.strip() for f in t.field.split(",") if f.strip()]
-                t_col1, t_col2 = st.columns([4, 1.5])
-                with t_col1:
-                    st.write(
-                        f"**{t.name}** — {t.field} "
-                        f"({t.tournament_date.strftime('%d/%m/%Y')})"
-                    )
-                    if entry and entry.withdrawn:
-                        st.warning("I have withdrawn from this tournament.")
-                        if entry.withdraw_reason:
-                            st.caption(f"Withdrawal Reason: {entry.withdraw_reason}")
-                    elif entry:
-                        joined_field = entry.selected_field or t.field
-                        grade_text = entry.grade if entry.grade else "Pending"
-                        remarks_text = entry.remarks if entry.remarks else "No remarks yet"
-                        st.caption(f"Field: {joined_field} | Grade: {grade_text} | Remarks: {remarks_text}")
-                    elif len(fields_list) > 1:
-                        chosen_field = st.selectbox(
-                            "Select Field to Join",
-                            fields_list,
-                            key=f"tourn_field_{t.id}",
-                        )
-                    else:
-                        chosen_field = fields_list[0] if fields_list else t.field
-                with t_col2:
-                    if entry and entry.withdrawn:
-                        if not entry.withdraw_reason:
-                            if st.button("Write Reason", key=f"open_reason_{t.id}", width="stretch"):
-                                st.session_state[f"show_withdraw_reason_{t.id}"] = True
-                    elif entry:
-                        if st.button("Joined", key=f"withdraw_tourn_{t.id}", width="stretch"):
-                            entry.withdrawn = True
-                            session.commit()
-                            st.rerun()
-                    else:
-                        if st.button("Join Tournament", key=f"join_tourn_{t.id}", width="stretch"):
-                            session.add(
-                                TournamentEntry(
-                                    tournament_id=t.id,
-                                    athlete_id=profile.id,
-                                    selected_field=chosen_field,
-                                )
-                            )
-                            session.commit()
-                            st.success(f"Joined {t.name} ({chosen_field}).")
-                            st.rerun()
+                entries_by_tourn[t.id] = entry
 
-                if entry and entry.withdrawn and not entry.withdraw_reason and st.session_state.get(f"show_withdraw_reason_{t.id}"):
-                    with st.form(f"withdraw_reason_form_{t.id}"):
-                        w_reason = st.text_area("Reason for Withdrawal", placeholder="Explain why you withdrew from the tournament...")
-                        if st.form_submit_button("Submit Reason", type="primary"):
-                            if len(w_reason.strip()) < 3:
-                                st.error("Please enter a valid reason.")
-                            else:
-                                entry.withdraw_reason = w_reason.strip()
-                                session.commit()
-                                st.session_state[f"show_withdraw_reason_{t.id}"] = False
-                                st.success("Withdrawal reason saved.")
-                                st.rerun()
+            f1, f2 = st.columns(2)
+            with f1:
+                t_status_filter = st.selectbox(
+                    "Filter by Status",
+                    ["All", "Joined", "Withdrawn", "Not Joined"],
+                    key="ath_tourn_status_filter",
+                )
+            with f2:
+                t_name_filter = st.selectbox(
+                    "Filter by Tournament",
+                    ["All"] + [t.name for t in scheduled_tournaments],
+                    key="ath_tourn_name_filter",
+                )
+
+            filtered_tournaments = []
+            for t in scheduled_tournaments:
+                entry = entries_by_tourn[t.id]
+                t_status = "Withdrawn" if (entry and entry.withdrawn) else ("Joined" if entry else "Not Joined")
+                if t_status_filter != "All" and t_status != t_status_filter:
+                    continue
+                if t_name_filter != "All" and t.name != t_name_filter:
+                    continue
+                filtered_tournaments.append((t, entry))
+
+            if filtered_tournaments:
+                tourn_table_rows = []
+                for t, entry in filtered_tournaments:
+                    if entry and entry.withdrawn:
+                        t_status = "Withdrawn"
+                        pos_text, score_text = "Withdrawn", "—"
+                        remarks_text = entry.withdraw_reason or "—"
+                    elif entry:
+                        t_status = "Joined"
+                        pos_text, score_text = split_grade_position_score(entry.grade)
+                        remarks_text = entry.remarks or "—"
+                    else:
+                        t_status = "Closed" if (t.is_closed or date.today() >= (t.registration_deadline or t.tournament_date)) else "Open"
+                        pos_text, score_text = "—", "—"
+                        remarks_text = "—"
+                    tourn_table_rows.append(
+                        {
+                            "Tournament": t.name,
+                            "Date": t.tournament_date.strftime("%d/%m/%Y"),
+                            "Status": t_status,
+                            "Position": pos_text,
+                            "Score": score_text,
+                            "Remarks": remarks_text,
+                        }
+                    )
+                render_wrapped_table(
+                    tourn_table_rows,
+                    columns=[
+                        ("Tournament", "Tournament"),
+                        ("Date", "Date"),
+                        ("Status", "Status"),
+                        ("Position", "Position"),
+                        ("Score", "Score"),
+                        ("Remarks", "Remarks"),
+                    ],
+                )
+            else:
+                st.info("No tournaments match the selected filters.")
+
+            with st.expander("📝 Join or Withdraw from a Tournament", expanded=False):
+                t_action_map = {
+                    f"{t.name} ({t.tournament_date.strftime('%d/%m/%Y')})": t
+                    for t in scheduled_tournaments
+                }
+                chosen_t_label = st.selectbox(
+                    "Select Tournament",
+                    list(t_action_map.keys()),
+                    key="ath_tourn_action_select",
+                )
+                act_t = t_action_map[chosen_t_label]
+                act_entry = entries_by_tourn[act_t.id]
+                act_closed = act_t.is_closed or date.today() >= (act_t.registration_deadline or act_t.tournament_date)
+                act_fields = [f.strip() for f in act_t.field.split(",") if f.strip()]
+
+                if act_entry and act_entry.withdrawn:
+                    st.warning("You have withdrawn from this tournament.")
+                    if not act_entry.withdraw_reason:
+                        with st.form(f"withdraw_reason_form_{act_t.id}"):
+                            w_reason = st.text_area("Reason for Withdrawal", placeholder="Explain why you withdrew from the tournament...")
+                            if st.form_submit_button("Submit Reason", type="primary"):
+                                if len(w_reason.strip()) < 3:
+                                    st.error("Please enter a valid reason.")
+                                else:
+                                    act_entry.withdraw_reason = w_reason.strip()
+                                    session.commit()
+                                    st.success("Withdrawal reason saved.")
+                                    st.rerun()
+                elif act_entry:
+                    if st.button("Withdraw from Tournament", key=f"withdraw_tourn_{act_t.id}"):
+                        act_entry.withdrawn = True
+                        session.commit()
+                        st.rerun()
+                elif act_closed:
+                    st.info("Registration is closed for this tournament.")
+                else:
+                    chosen_field = (
+                        st.selectbox("Select Field to Join", act_fields, key=f"tourn_field_{act_t.id}")
+                        if len(act_fields) > 1
+                        else (act_fields[0] if act_fields else act_t.field)
+                    )
+                    if st.button("Join Tournament", key=f"join_tourn_{act_t.id}", type="primary"):
+                        session.add(
+                            TournamentEntry(
+                                tournament_id=act_t.id,
+                                athlete_id=profile.id,
+                                selected_field=chosen_field,
+                            )
+                        )
+                        session.commit()
+                        st.success(f"Joined {act_t.name} ({chosen_field}).")
+                        st.rerun()
         else:
             st.info("No tournaments scheduled by the committee yet.")
 
-        st.subheader("🏆 Tournament Game Scores & Coach Feedback")
-        tourn_list = list(
+    elif nav_page == "Complaints":
+        st.subheader("📣 Submit a Complaint")
+        with st.form("athlete_complaint_form"):
+            c_col1, c_col2 = st.columns(2)
+            with c_col1:
+                comp_cat = st.selectbox(
+                    "Category",
+                    ["Training", "Facility", "Equipment", "Schedule", "Coach / Staff", "Other"],
+                )
+            with c_col2:
+                comp_subject = st.text_input("Subject", placeholder="Brief title of your complaint")
+            comp_desc = st.text_area("Complaint Details", placeholder="Describe the issue clearly...")
+            comp_to_comm = st.checkbox("Also send to Committee (otherwise sent only to your Coach)")
+            if st.form_submit_button("Submit Complaint", type="primary"):
+                if len(comp_subject.strip()) < 3 or len(comp_desc.strip()) < 5:
+                    st.error("Please enter both a subject and complaint details.")
+                else:
+                    session.add(
+                        Complaint(
+                            athlete_id=profile.id,
+                            category=comp_cat,
+                            subject=comp_subject.strip(),
+                            description=comp_desc.strip(),
+                            send_to_committee=comp_to_comm,
+                            status="Open",
+                        )
+                    )
+                    session.commit()
+                    st.success("Complaint submitted.")
+                    st.rerun()
+
+        st.subheader("My Complaints")
+        my_complaints = list(
             session.scalars(
-                select(TournamentResult)
-                .where(TournamentResult.athlete_id == profile.id)
-                .order_by(TournamentResult.game_date.desc())
+                select(Complaint)
+                .where(Complaint.athlete_id == profile.id)
+                .order_by(Complaint.created_at.desc())
             )
         )
-        if tourn_list:
-            avg_t = round(sum(t.game_score for t in tourn_list) / len(tourn_list), 1)
-            m1, m2 = st.columns(2)
-            m1.metric("Games Scored", len(tourn_list))
-            m2.metric("Average Game Score", f"{avg_t:.1f} / 100")
-            render_tournament_table(tourn_list)
+        if my_complaints:
+            cf1, cf2 = st.columns(2)
+            with cf1:
+                cat_filter = st.selectbox(
+                    "Filter by Category",
+                    ["All"] + sorted({c.category for c in my_complaints}),
+                    key="ath_comp_cat",
+                )
+            with cf2:
+                date_filter = st.date_input(
+                    "Filter by Date",
+                    value=None,
+                    format="DD/MM/YYYY",
+                    key="ath_comp_date",
+                )
+            filtered_comp = [
+                c for c in my_complaints
+                if (cat_filter == "All" or c.category == cat_filter)
+                and (date_filter is None or c.created_at.date() == date_filter)
+            ]
+            if filtered_comp:
+                for c in filtered_comp:
+                    sent_to = "Coach & Committee" if c.send_to_committee else "Coach Only"
+                    with st.expander(f"{c.subject} • {c.created_at.strftime('%d/%m/%Y')} • {sent_to}", expanded=False):
+                        st.write(c.description)
+            else:
+                st.info("No complaints match the selected filters.")
         else:
-            st.info("No tournament games scored by your coach yet.")
+            st.info("No complaints submitted yet.")
 
     elif nav_page == "Weekly Progress":
         require_permission(auth_user, Permission.LOG_ATHLETE_WEEKLY_PROGRESS)
@@ -420,8 +521,10 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             w_col1, w_col2, w_col3 = st.columns(3)
             with w_col1:
                 week_range = st.date_input(
-                    "Select Week (Start – End)",
+                    "Select Week (Present Week Only)",
                     value=(default_monday, default_monday + timedelta(days=6)),
+                    min_value=default_monday,
+                    max_value=default_monday + timedelta(days=6),
                     format="DD/MM/YYYY",
                 )
                 wk_date = week_range[0] if isinstance(week_range, (tuple, list)) and week_range else default_monday
@@ -469,47 +572,76 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
                     st.error(f"Validation error: {exc}")
 
     elif nav_page == "Timeline & Plan":
-        st.subheader("🎯 Improvement Plan Tracker")
-        plans = list(
-            session.scalars(
-                select(ImprovementPlanItem)
-                .where(ImprovementPlanItem.athlete_id == profile.id)
-                .order_by(ImprovementPlanItem.deadline.asc())
-            )
+        tab_plan, tab_timeline = st.tabs(
+            ["🎯 Improvement Plan Tracker", "📜 Athlete Development Timeline"]
         )
-        if plans:
-            for item in plans:
-                with st.expander(f"{item.goal_title} • Due {item.deadline.strftime('%d/%m/%Y')} • [{item.status}]", expanded=True):
-                    st.caption(f"Target Area: {item.target_area}")
-                    st.write(f"Latest Check-in: {item.latest_checkin or 'No check-in yet.'}")
-                    new_checkin = st.text_input("Update check-in", key=f"checkin_{item.id}", value=item.latest_checkin)
-                    new_status = st.selectbox(
-                        "Status",
-                        ["Not Started", "In Progress", "Completed"],
-                        index=["Not Started", "In Progress", "Completed"].index(item.status)
-                        if item.status in ["Not Started", "In Progress", "Completed"]
-                        else 1,
-                        key=f"status_{item.id}",
-                    )
-                    if st.button("Save Check-in", key=f"save_plan_{item.id}"):
-                        item.latest_checkin = new_checkin.strip()
-                        item.status = new_status
-                        session.commit()
-                        st.success("Plan check-in updated!")
-                        st.rerun()
-        else:
-            st.info("No active improvement plan goals assigned.")
 
-        st.divider()
-        st.subheader("📜 Athlete Development Timeline")
-        timeline = build_athlete_development_timeline(session, profile.id, auth_user.role)
-        if timeline:
-            render_wrapped_table(
-                timeline,
-                columns=[("date", "Date"), ("type", "Type"), ("title", "Event"), ("details", "Details")],
+        with tab_plan:
+            plans = list(
+                session.scalars(
+                    select(ImprovementPlanItem)
+                    .where(ImprovementPlanItem.athlete_id == profile.id)
+                    .order_by(ImprovementPlanItem.deadline.asc())
+                )
             )
-        else:
-            st.caption("No timeline events recorded yet.")
+            if plans:
+                for item in plans:
+                    with st.expander(f"{item.goal_title} • Due {item.deadline.strftime('%d/%m/%Y')} • [{item.status}]", expanded=True):
+                        st.caption(f"Target Area: {item.target_area}")
+                        st.write(f"Latest Check-in: {item.latest_checkin or 'No check-in yet.'}")
+                        new_checkin = st.text_input("Update check-in", key=f"checkin_{item.id}", value=item.latest_checkin)
+                        new_status = st.selectbox(
+                            "Status",
+                            ["Not Started", "In Progress", "Completed"],
+                            index=["Not Started", "In Progress", "Completed"].index(item.status)
+                            if item.status in ["Not Started", "In Progress", "Completed"]
+                            else 1,
+                            key=f"status_{item.id}",
+                        )
+                        if st.button("Save Check-in", key=f"save_plan_{item.id}"):
+                            item.latest_checkin = new_checkin.strip()
+                            item.status = new_status
+                            session.commit()
+                            st.success("Plan check-in updated!")
+                            st.rerun()
+            else:
+                st.info("No active improvement plan goals assigned.")
+
+        with tab_timeline:
+            timeline = build_athlete_development_timeline(session, profile.id, auth_user.role)
+            if timeline:
+                tf1, tf2, tf3 = st.columns(3)
+                with tf1:
+                    type_opts = ["All"] + sorted({row["type"] for row in timeline})
+                    chosen_type = st.selectbox("Filter by Type", type_opts, key="ath_tl_type")
+                with tf2:
+                    date_opts = ["All"] + sorted({row["date"] for row in timeline}, reverse=True)
+                    chosen_date = st.selectbox("Filter by Date", date_opts, key="ath_tl_date")
+                with tf3:
+                    source_opts = ["All", "Coach", "Athlete", "Committee"]
+                    chosen_source = st.selectbox("Filter by Role", source_opts, key="ath_tl_role")
+
+                filtered_tl = [
+                    row
+                    for row in timeline
+                    if (chosen_type == "All" or row["type"] == chosen_type)
+                    and (chosen_date == "All" or row["date"] == chosen_date)
+                    and (
+                        chosen_source == "All"
+                        or chosen_source.lower() in row["type"].lower()
+                        or chosen_source.lower() in row["title"].lower()
+                        or (chosen_source == "Coach" and row["type"] == "Monthly Score")
+                    )
+                ]
+                if filtered_tl:
+                    render_wrapped_table(
+                        filtered_tl,
+                        columns=[("date", "Date"), ("type", "Type"), ("title", "Event"), ("details", "Details")],
+                    )
+                else:
+                    st.info("No timeline entries match the selected filters.")
+            else:
+                st.caption("No timeline events recorded yet.")
 
     elif nav_page == "AI Mentor":
         require_permission(auth_user, Permission.USE_AI_ASSISTANT)

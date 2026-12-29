@@ -7,12 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import Permission, require_permission
-from app.config import format_local_datetime, format_review_month
+from app.config import format_local_datetime, format_review_month, split_grade_position_score
 from app.models import (
     AthleteContextNote,
     AthleteProfile,
     AttendanceIssue,
     AttendanceStatus,
+    Complaint,
     DailyAttendance,
     ImprovementPlanItem,
     MonthlyScore,
@@ -25,7 +26,6 @@ from app.models import (
 )
 from app.schemas import (
     AuthenticatedUser,
-    CreateUserInput,
     DailyAttendanceInput,
     ImprovementPlanInput,
     MonthlyScoreInput,
@@ -45,8 +45,15 @@ from app.services.intelligence_service import (
     generate_smart_recommendations,
     get_active_coach_notices,
 )
-from app.services.user_service import create_platform_user, list_users_by_role
 from app.services.vector_service import vector_service
+from app.ui.charts import (
+    build_attendance_calendar,
+    build_attendance_comparison_chart,
+    build_cohort_comparison_chart,
+    build_monthly_trend_chart,
+    build_team_performance_trend_chart,
+    build_weekly_improvement_chart,
+)
 from app.ui.styles import (
     render_hero,
     render_month_selector_sidebar,
@@ -72,7 +79,6 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
 
     render_hero(
         "Coach Evaluation & Feedback Hub",
-        f"Signed in as {auth_user.full_name} • "
         "Submit weekly feedback, monthly scores & manage plans",
     )
 
@@ -101,18 +107,19 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
     nav_page = st.sidebar.radio(
         "Navigation",
         [
+            "Overview",
             "Daily Attendance",
             "Monthly 6-Parameter Scoring",
             "Tournaments",
             "Improvement Plan Tracker",
             "Intelligence & Timeline",
-            "Add Athlete",
+            "Athletes",
         ],
         key="coach_nav",
     )
 
     athlete_options = {
-        f"{athlete.user.full_name} ({athlete.sport})": athlete
+        athlete.user.full_name: athlete
         for athlete in athletes
     }
 
@@ -157,19 +164,60 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             .limit(10)
         )
     ) if my_athlete_ids else []
+    pending_att_notifs = list(
+        session.scalars(
+            select(DailyAttendance)
+            .where(
+                DailyAttendance.athlete_id.in_(my_athlete_ids),
+                DailyAttendance.is_confirmed.is_(False),
+            )
+            .order_by(DailyAttendance.log_date.desc())
+        )
+    ) if my_athlete_ids else []
+    plan_updates = list(
+        session.scalars(
+            select(ImprovementPlanItem)
+            .where(
+                ImprovementPlanItem.athlete_id.in_(my_athlete_ids),
+                ImprovementPlanItem.latest_checkin != "",
+            )
+            .order_by(ImprovementPlanItem.deadline.asc())
+            .limit(10)
+        )
+    ) if my_athlete_ids else []
+    open_complaints = list(
+        session.scalars(
+            select(Complaint)
+            .where(
+                Complaint.athlete_id.in_(my_athlete_ids),
+                Complaint.status == "Open",
+            )
+            .order_by(Complaint.created_at.desc())
+        )
+    ) if my_athlete_ids else []
     notifs = []
+    for comp in open_complaints:
+        notifs.append((
+            "warning",
+            f"📣 **Complaint — {comp.athlete.user.full_name} ({comp.category}):** {comp.subject}",
+        ))
+    for att in pending_att_notifs:
+        notifs.append((
+            "info",
+            f"⏳ **Pending Attendance:** {att.athlete.user.full_name} logged "
+            f"{att.status.value} on {att.log_date.strftime('%d/%m/%Y')} — confirm in Daily Attendance.",
+        ))
+    for p_item in plan_updates:
+        notifs.append((
+            "info",
+            f"🎯 **Improvement Update — {p_item.athlete.user.full_name}:** "
+            f"{p_item.goal_title} ({p_item.status}): {p_item.latest_checkin}",
+        ))
     for t in scheduled_tournaments:
         notifs.append((
             "info",
             f"🏆 **Committee Tournament:** {t.name} ({t.field}) on "
             f"{t.tournament_date.strftime('%d/%m/%Y')}",
-        ))
-    for note in athlete_side_notes:
-        notifs.append((
-            "info",
-            f"🗣️ **Athlete's Side — {note.athlete.user.full_name} "
-            f"({note.category} — {format_review_month(note.review_month)}):** "
-            f"{note.note}",
         ))
     for notice in active_notices:
         sender = notice.issued_by.full_name if notice.issued_by else "Committee"
@@ -188,7 +236,311 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
         ))
     st.session_state["pulse_notifications"] = notifs
 
-    if nav_page == "Monthly 6-Parameter Scoring":
+    if nav_page == "Overview":
+        if not athletes:
+            st.info("No athletes assigned to you yet.")
+            return
+
+        if pending_att_notifs:
+            st.info(
+                f"⏳ **{len(pending_att_notifs)} athlete attendance entries** are waiting for your confirmation. "
+                "Open **Daily Attendance → Pending Approvals** to mark/confirm them."
+            )
+
+        roster_rows = []
+        month_scores = []
+        att_chart_rows = []
+        chart_rows = []
+        scores_by_athlete: dict[str, list[MonthlyScore]] = {}
+        flagged_count = 0
+
+        for idx, athlete in enumerate(athletes, start=1):
+            commitment_signal = estimate_live_commitment_signal(session, athlete.id)
+            att_chart_rows.append(
+                {
+                    "athlete_name": athlete.user.full_name,
+                    "attendance_pct": commitment_signal["attendance_rate_pct"],
+                }
+            )
+            scores_desc = list(
+                session.scalars(
+                    select(MonthlyScore)
+                    .where(MonthlyScore.athlete_id == athlete.id)
+                    .order_by(MonthlyScore.review_month.desc())
+                )
+            )
+            if scores_desc:
+                scores_by_athlete[athlete.user.full_name] = scores_desc
+            monthly_score = next(
+                (score for score in scores_desc if score.review_month == review_month),
+                None,
+            )
+            early_warning = evaluate_enhanced_early_warning(scores_desc)
+            if monthly_score:
+                month_scores.append(monthly_score.composite_score)
+                if monthly_score.is_flagged:
+                    flagged_count += 1
+            chart_rows.append(
+                {
+                    "athlete_name": athlete.user.full_name,
+                    "composite_score": monthly_score.composite_score if monthly_score else 0.0,
+                    "is_flagged": monthly_score.is_flagged if monthly_score else False,
+                }
+            )
+            roster_rows.append(
+                {
+                    "ID": idx,
+                    "Athlete": athlete.user.full_name,
+                    "Parent / Guardian": athlete.parent.full_name if athlete.parent else "Unassigned",
+                    "30-Day Training Hours": commitment_signal["total_training_hours_30d"],
+                    "Monthly Score": f"{monthly_score.composite_score:.1f}" if monthly_score else "MISSING",
+                    "Status": _roster_status_label(monthly_score, early_warning["is_early_warning"]),
+                }
+            )
+
+        coach_sport = athletes[0].sport
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Assigned Athletes", len(athletes))
+        k2.metric("Sport", coach_sport)
+        k3.metric("Total Tournaments Held", len(scheduled_tournaments))
+        k4.metric("Flagged Below 65", flagged_count)
+
+        ov_c1, ov_c2 = st.columns(2)
+        with ov_c1:
+            st.plotly_chart(build_cohort_comparison_chart(chart_rows), width="stretch", theme=None, config={"displayModeBar": False})
+        with ov_c2:
+            st.plotly_chart(build_attendance_comparison_chart(att_chart_rows), width="stretch", theme=None, config={"displayModeBar": False})
+
+        if scores_by_athlete:
+            st.plotly_chart(
+                build_team_performance_trend_chart(scores_by_athlete),
+                width="stretch",
+                theme=None,
+                config={"displayModeBar": False},
+            )
+
+        st.subheader(f"Athlete Roster ({format_review_month(review_month)})")
+        st.dataframe(pd.DataFrame(roster_rows), width="stretch", hide_index=True)
+
+    elif nav_page == "Athletes":
+        if not athletes:
+            st.info("No athletes assigned to you yet.")
+            return
+
+        selected_ath_label = st.selectbox(
+            "Select Athlete",
+            list(athlete_options.keys()),
+            key="coach_ath_view_select",
+        )
+        ath = athlete_options[selected_ath_label]
+
+        t_att, t_trends, t_tourn, t_plan, t_comp = st.tabs(
+            ["📅 Attendance", "📈 Weekly & Monthly Trends", "🏆 Tournaments", "🎯 Improvement Plan", "📣 Complaints"]
+        )
+
+        with t_att:
+            ath_att = list(
+                session.scalars(
+                    select(DailyAttendance)
+                    .where(DailyAttendance.athlete_id == ath.id)
+                    .order_by(DailyAttendance.log_date.desc())
+                )
+            )
+            st.plotly_chart(
+                build_attendance_calendar(ath_att[:35], days=28),
+                width="stretch",
+                theme=None,
+            )
+            if ath_att:
+                with st.expander("📖 Attendance Details", expanded=False):
+                    p1, p2, p3, p4 = st.columns(4)
+                    p1.metric("Present Days", sum(1 for a in ath_att if a.status == AttendanceStatus.PRESENT))
+                    p2.metric("Late Days", sum(1 for a in ath_att if a.status == AttendanceStatus.LATE))
+                    p3.metric("Excused Days", sum(1 for a in ath_att if a.status == AttendanceStatus.EXCUSED))
+                    p4.metric("Absent Days", sum(1 for a in ath_att if a.status == AttendanceStatus.ABSENT))
+
+                    f_col1, f_col2 = st.columns([1, 2])
+                    with f_col1:
+                        status_filter = st.selectbox(
+                            "Filter by Status",
+                            ["All", "Absent", "Excused", "Late", "Present"],
+                            key="ath_tab_att_status_filter",
+                        )
+                    filtered_att = [
+                        a for a in ath_att
+                        if status_filter == "All" or a.status.value == status_filter
+                    ]
+                    if filtered_att:
+                        with f_col2:
+                            day_options = {
+                                f"{a.log_date.strftime('%d/%m/%Y')} — {a.status.value}": a for a in filtered_att
+                            }
+                            chosen_day_label = st.selectbox(
+                                "Select a Date to View Specific Reason & Details",
+                                list(day_options.keys()),
+                                key="ath_tab_att_day_picker",
+                            )
+                        chosen_rec = day_options[chosen_day_label]
+                        confirm_label = "Confirmed by Coach" if chosen_rec.is_confirmed else "Pending Coach Approval"
+                        st.markdown(
+                            f"""
+                            <div class="pulse-card" style="padding: 0.9rem 1.15rem;">
+                                <strong>{ath.user.full_name}</strong> • <strong>{chosen_rec.log_date.strftime('%d/%m/%Y')}</strong> •
+                                Status: <strong>{chosen_rec.status.value}</strong> ({confirm_label}) •
+                                Duration: <strong>{chosen_rec.session_minutes} min</strong><br/>
+                                <span style="font-size:0.93rem;"><strong>Reason / Session Notes:</strong> {chosen_rec.notes or 'No notes recorded.'}</span>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+            else:
+                st.info("No attendance logs recorded yet.")
+
+        with t_trends:
+            ath_monthly = list(
+                session.scalars(
+                    select(MonthlyScore)
+                    .where(MonthlyScore.athlete_id == ath.id)
+                    .order_by(MonthlyScore.review_month.asc())
+                )
+            )
+            ath_weekly = list(
+                session.scalars(
+                    select(WeeklyProgress)
+                    .where(WeeklyProgress.athlete_id == ath.id)
+                    .order_by(WeeklyProgress.week_start_date.asc())
+                )
+            )
+            tr1, tr2 = st.columns(2)
+            with tr1:
+                if ath_monthly:
+                    st.plotly_chart(
+                        build_monthly_trend_chart(ath_monthly),
+                        width="stretch",
+                        theme=None,
+                        config={"displayModeBar": False},
+                    )
+                else:
+                    st.info("No monthly scores yet.")
+            with tr2:
+                if ath_weekly:
+                    st.plotly_chart(
+                        build_weekly_improvement_chart(ath_weekly),
+                        width="stretch",
+                        theme=None,
+                        config={"displayModeBar": False},
+                    )
+                else:
+                    st.info("No weekly progress entries yet.")
+
+        with t_tourn:
+            ath_entries = list(
+                session.scalars(
+                    select(TournamentEntry).where(
+                        TournamentEntry.athlete_id == ath.id
+                    )
+                )
+            )
+            if ath_entries:
+                st.subheader("Committee Tournaments")
+                t_rows = []
+                for e in ath_entries:
+                    pos_text, score_text = split_grade_position_score(e.grade, e.withdrawn)
+                    t_rows.append(
+                        {
+                            "Tournament": e.tournament.name,
+                            "Date": e.tournament.tournament_date.strftime("%d/%m/%Y"),
+                            "Status": "Withdrawn" if e.withdrawn else "Joined",
+                            "Position": pos_text,
+                            "Score": score_text,
+                            "Remarks": e.withdraw_reason if e.withdrawn and e.withdraw_reason else (e.remarks or "—"),
+                        }
+                    )
+                render_wrapped_table(
+                    t_rows,
+                    columns=[
+                        ("Tournament", "Tournament"),
+                        ("Date", "Date"),
+                        ("Status", "Status"),
+                        ("Position", "Position"),
+                        ("Score", "Score"),
+                        ("Remarks", "Remarks"),
+                    ],
+                )
+            else:
+                st.info("No tournament records yet.")
+
+        with t_plan:
+            ath_plans = list(
+                session.scalars(
+                    select(ImprovementPlanItem)
+                    .where(ImprovementPlanItem.athlete_id == ath.id)
+                    .order_by(ImprovementPlanItem.deadline.asc())
+                )
+            )
+            if ath_plans:
+                plan_rows = [
+                    {
+                        "goal": p.goal_title,
+                        "area": p.target_area,
+                        "deadline": f"Due {p.deadline.strftime('%d/%m/%Y')}",
+                        "status": p.status,
+                        "checkin": p.latest_checkin or "No check-in yet.",
+                    }
+                    for p in ath_plans
+                ]
+                render_wrapped_table(
+                    plan_rows,
+                    columns=[
+                        ("goal", "Goal"),
+                        ("area", "Target Area"),
+                        ("deadline", "Deadline"),
+                        ("status", "Status"),
+                        ("checkin", "Latest Check-in"),
+                    ],
+                )
+            else:
+                st.info("No improvement plan goals assigned yet.")
+
+        with t_comp:
+            ath_complaints = list(
+                session.scalars(
+                    select(Complaint)
+                    .where(Complaint.athlete_id == ath.id)
+                    .order_by(Complaint.created_at.desc())
+                )
+            )
+            if ath_complaints:
+                cf1, cf2 = st.columns(2)
+                with cf1:
+                    c_cat = st.selectbox(
+                        "Filter by Category",
+                        ["All"] + sorted({c.category for c in ath_complaints}),
+                        key="coach_ath_comp_cat",
+                    )
+                with cf2:
+                    c_date = st.date_input(
+                        "Filter by Date",
+                        value=None,
+                        format="DD/MM/YYYY",
+                        key="coach_ath_comp_date",
+                    )
+                filtered_c = [
+                    c for c in ath_complaints
+                    if (c_cat == "All" or c.category == c_cat)
+                    and (c_date is None or c.created_at.date() == c_date)
+                ]
+                for c in filtered_c:
+                    with st.expander(
+                        f"{c.subject} • {c.created_at.strftime('%d/%m/%Y')}",
+                        expanded=False,
+                    ):
+                        st.write(c.description)
+            else:
+                st.info("No complaints from this athlete.")
+
+    elif nav_page == "Monthly 6-Parameter Scoring":
         feedback_mode = st.selectbox(
             "Evaluation Type",
             ["Monthly 6-Parameter Scoring", "Weekly Coach Feedback"],
@@ -223,11 +575,12 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                     target_col = col1 if index < 3 else col2
 
                     with target_col:
-                        inputs[key] = st.slider(
+                        inputs[key] = st.number_input(
                             f"{label} ({int(weight * 100)}%)",
                             min_value=0,
                             max_value=100,
                             value=defaults[key],
+                            step=1,
                         )
 
                 coach_summary = st.text_area(
@@ -352,17 +705,20 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
 
             with st.form("coach_weekly_feedback_form"):
                 week_range = st.date_input(
-                    "Select Week (Start – End)",
+                    "Select Week (Present Week Only)",
                     value=(default_monday, default_monday + timedelta(days=6)),
+                    min_value=default_monday,
+                    max_value=default_monday + timedelta(days=6),
                     format="DD/MM/YYYY",
                 )
                 week_start = week_range[0] if isinstance(week_range, (tuple, list)) and week_range else default_monday
 
-                coach_rating = st.slider(
+                coach_rating = st.number_input(
                     "Coach Weekly Performance Rating (1–10)",
                     min_value=1,
                     max_value=10,
                     value=7,
+                    step=1,
                 )
 
                 training_hours = st.number_input(
@@ -450,253 +806,146 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
     elif nav_page == "Daily Attendance":
         require_permission(auth_user, Permission.LOG_DAILY_ATTENDANCE)
 
-        roster_rows = []
+        tab_log, tab_pending = st.tabs(
+            ["📝 Log / Update Attendance", "⏳ Pending Approvals"]
+        )
 
-        for idx, athlete in enumerate(athletes, start=1):
-            commitment_signal = estimate_live_commitment_signal(
-                session,
-                athlete.id,
-            )
-
-            scores_desc = list(
+        with tab_pending:
+            unconfirmed_attendance = list(
                 session.scalars(
-                    select(MonthlyScore)
-                    .where(MonthlyScore.athlete_id == athlete.id)
-                    .order_by(MonthlyScore.review_month.desc())
-                )
-            )
-
-            monthly_score = next(
-                (
-                    score
-                    for score in scores_desc
-                    if score.review_month == review_month
-                ),
-                None,
-            )
-
-            early_warning = evaluate_enhanced_early_warning(scores_desc)
-
-            roster_rows.append(
-                {
-                    "ID": idx,
-                    "Athlete": athlete.user.full_name,
-                    "Sport": athlete.sport,
-                    "30d Attendance": (
-                        f"{commitment_signal['attendance_rate_pct']:.1f}%"
-                    ),
-                    "30d Hours": commitment_signal["total_training_hours_30d"],
-                    "Monthly Score": (
-                        f"{monthly_score.composite_score:.1f}"
-                        if monthly_score
-                        else "MISSING"
-                    ),
-                    "Status": _roster_status_label(
-                        monthly_score,
-                        early_warning["is_early_warning"],
-                    ),
-                }
-            )
-
-        st.subheader(f"Athlete Roster ({format_review_month(review_month)})")
-        st.dataframe(
-            pd.DataFrame(roster_rows),
-            width="stretch",
-            hide_index=True,
-        )
-
-        athlete_att_history = list(
-            session.scalars(
-                select(DailyAttendance)
-                .where(DailyAttendance.athlete_id == selected_athlete.id)
-                .order_by(DailyAttendance.log_date.desc())
-            )
-        )
-
-        with st.expander("📖 Attendance History & Day Summary", expanded=True):
-            if athlete_att_history:
-                present_days = sum(1 for a in athlete_att_history if a.status == AttendanceStatus.PRESENT)
-                late_days = sum(1 for a in athlete_att_history if a.status == AttendanceStatus.LATE)
-                excused_days = sum(1 for a in athlete_att_history if a.status == AttendanceStatus.EXCUSED)
-                absent_days = sum(1 for a in athlete_att_history if a.status == AttendanceStatus.ABSENT)
-
-                d1, d2, d3, d4 = st.columns(4)
-                d1.metric("Present Days", present_days)
-                d2.metric("Late Days", late_days)
-                d3.metric("Excused Days", excused_days)
-                d4.metric("Absent Days", absent_days)
-
-                f_col1, f_col2 = st.columns([1, 2])
-                with f_col1:
-                    status_filter = st.selectbox(
-                        "Filter by Status",
-                        ["All", "Absent", "Excused", "Late", "Present"],
-                        key="coach_att_status_filter",
-                    )
-                filtered_att = [
-                    a for a in athlete_att_history
-                    if status_filter == "All" or a.status.value == status_filter
-                ]
-                if filtered_att:
-                    with f_col2:
-                        day_options = {
-                            f"{a.log_date.strftime('%d/%m/%Y')} — {a.status.value}": a for a in filtered_att
-                        }
-                        chosen_day_label = st.selectbox(
-                            "Select a Date to View Specific Reason & Details",
-                            list(day_options.keys()),
-                            key="coach_att_day_picker",
-                        )
-                    chosen_rec = day_options[chosen_day_label]
-                    confirm_label = "Confirmed by Coach" if chosen_rec.is_confirmed else "Pending Coach Approval"
-                    st.markdown(
-                        f"""
-                        <div class="pulse-card" style="padding: 0.9rem 1.15rem;">
-                            <strong>{selected_athlete.user.full_name}</strong> • <strong>{chosen_rec.log_date.strftime('%d/%m/%Y')}</strong> •
-                            Status: <strong>{chosen_rec.status.value}</strong> ({confirm_label}) •
-                            Duration: <strong>{chosen_rec.session_minutes} min</strong><br/>
-                            <span style="font-size:0.93rem;"><strong>Reason / Session Notes:</strong> {chosen_rec.notes or 'No notes recorded.'}</span>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                else:
-                    st.info(f"No '{status_filter}' entries found.")
-            else:
-                st.info("No attendance logs recorded yet.")
-
-        unconfirmed_attendance = list(
-            session.scalars(
-                select(DailyAttendance)
-                .where(
-                    DailyAttendance.athlete_id == selected_athlete.id,
-                    DailyAttendance.is_confirmed.is_(False),
-                )
-                .order_by(DailyAttendance.log_date.desc())
-            )
-        )
-
-        if unconfirmed_attendance:
-            st.subheader("⏳ Pending Athlete Attendance Approvals")
-            for att in unconfirmed_attendance:
-                att_col, btn_col = st.columns([4.5, 1.5])
-                with att_col:
-                    st.info(
-                        f"**{att.log_date.strftime('%d/%m/%Y')}** — "
-                        f"{att.status.value} ({att.session_minutes} min) | "
-                        f"{att.notes or 'No notes'}"
-                    )
-                with btn_col:
-                    if st.button(
-                        "✅ Confirm",
-                        key=f"confirm_att_{att.id}",
-                        width="stretch",
-                    ):
-                        att.is_confirmed = True
-                        session.commit()
-                        st.success("Attendance confirmed.")
-                        st.rerun()
-
-        st.subheader(
-            f"Log / Update Daily Attendance — "
-            f"{selected_athlete.user.full_name}"
-        )
-
-        with st.form("coach_daily_attendance_form"):
-            date_col, status_col, duration_col = st.columns(3)
-
-            with date_col:
-                log_date = st.date_input(
-                    "Date",
-                    value=date.today(),
-                    max_value=date.today(),
-                    format="DD/MM/YYYY",
-                )
-
-            with status_col:
-                status = st.selectbox(
-                    "Status",
-                    [item.value for item in AttendanceStatus],
-                )
-
-            with duration_col:
-                session_minutes = st.number_input(
-                    "Session Minutes",
-                    min_value=0,
-                    max_value=600,
-                    value=90,
-                    step=15,
-                )
-
-            notes = st.text_area(
-                "Session Notes / Reason (if Late, Excused, or Absent)",
-                placeholder=(
-                    "Drills completed, conditioning notes, "
-                    "or reason for absence/excusal..."
-                ),
-            )
-
-            if st.form_submit_button(
-                "Save Athlete Attendance",
-                type="primary",
-            ):
-                payload = DailyAttendanceInput(
-                    athlete_id=selected_athlete.id,
-                    log_date=log_date,
-                    status=AttendanceStatus(status),
-                    session_minutes=int(session_minutes),
-                    rpe_effort=7,
-                    notes=notes.strip(),
-                )
-
-                existing_attendance = session.scalar(
-                    select(DailyAttendance).where(
+                    select(DailyAttendance)
+                    .where(
                         DailyAttendance.athlete_id == selected_athlete.id,
-                        DailyAttendance.log_date == payload.log_date,
+                        DailyAttendance.is_confirmed.is_(False),
                     )
+                    .order_by(DailyAttendance.log_date.desc())
+                )
+            )
+
+            if unconfirmed_attendance:
+                st.subheader("⏳ Pending Athlete Attendance Approvals")
+                for att in unconfirmed_attendance:
+                    att_col, btn_col = st.columns([4.5, 1.5])
+                    with att_col:
+                        st.info(
+                            f"**{att.log_date.strftime('%d/%m/%Y')}** — "
+                            f"{att.status.value} ({att.session_minutes} min) | "
+                            f"{att.notes or 'No notes'}"
+                        )
+                    with btn_col:
+                        if st.button(
+                            "✅ Confirm",
+                            key=f"confirm_att_{att.id}",
+                            width="stretch",
+                        ):
+                            att.is_confirmed = True
+                            session.commit()
+                            st.success("Attendance confirmed.")
+                            st.rerun()
+            else:
+                st.info("No pending athlete attendance approvals.")
+
+        with tab_log:
+            st.subheader(
+                f"Log / Update Daily Attendance — "
+                f"{selected_athlete.user.full_name}"
+            )
+
+            with st.form("coach_daily_attendance_form"):
+                date_col, status_col, duration_col = st.columns(3)
+
+                with date_col:
+                    log_date = st.date_input(
+                        "Date",
+                        value=date.today(),
+                        max_value=date.today(),
+                        format="DD/MM/YYYY",
+                    )
+
+                with status_col:
+                    status = st.selectbox(
+                        "Status",
+                        [item.value for item in AttendanceStatus],
+                    )
+
+                with duration_col:
+                    session_minutes = st.number_input(
+                        "Session Minutes",
+                        min_value=0,
+                        max_value=600,
+                        value=90,
+                        step=15,
+                    )
+
+                notes = st.text_area(
+                    "Session Notes / Reason (if Late, Excused, or Absent)",
+                    placeholder=(
+                        "Drills completed, conditioning notes, "
+                        "or reason for absence/excusal..."
+                    ),
                 )
 
-                if existing_attendance:
-                    existing_attendance.status = payload.status
-                    existing_attendance.session_minutes = (
-                        payload.session_minutes
-                    )
-                    existing_attendance.rpe_effort = payload.rpe_effort
-                    existing_attendance.notes = payload.notes
-                    existing_attendance.is_confirmed = True
-                else:
-                    session.add(
-                        DailyAttendance(**payload.model_dump(), is_confirmed=True)
+                if st.form_submit_button(
+                    "Save Athlete Attendance",
+                    type="primary",
+                ):
+                    payload = DailyAttendanceInput(
+                        athlete_id=selected_athlete.id,
+                        log_date=log_date,
+                        status=AttendanceStatus(status),
+                        session_minutes=int(session_minutes),
+                        rpe_effort=7,
+                        notes=notes.strip(),
                     )
 
-                matching_issues = list(
-                    session.scalars(
-                        select(AttendanceIssue).where(
-                            AttendanceIssue.athlete_id == selected_athlete.id,
-                            AttendanceIssue.log_date == payload.log_date,
-                            AttendanceIssue.is_resolved.is_(False),
+                    existing_attendance = session.scalar(
+                        select(DailyAttendance).where(
+                            DailyAttendance.athlete_id == selected_athlete.id,
+                            DailyAttendance.log_date == payload.log_date,
                         )
                     )
-                )
 
-                for issue in matching_issues:
-                    issue.is_resolved = True
+                    if existing_attendance:
+                        existing_attendance.status = payload.status
+                        existing_attendance.session_minutes = (
+                            payload.session_minutes
+                        )
+                        existing_attendance.rpe_effort = payload.rpe_effort
+                        existing_attendance.notes = payload.notes
+                        existing_attendance.is_confirmed = True
+                    else:
+                        session.add(
+                            DailyAttendance(**payload.model_dump(), is_confirmed=True)
+                        )
 
-                session.commit()
+                    matching_issues = list(
+                        session.scalars(
+                            select(AttendanceIssue).where(
+                                AttendanceIssue.athlete_id == selected_athlete.id,
+                                AttendanceIssue.log_date == payload.log_date,
+                                AttendanceIssue.is_resolved.is_(False),
+                            )
+                        )
+                    )
 
-                resolved_message = (
-                    f" ({len(matching_issues)} issue resolved!)"
-                    if matching_issues
-                    else ""
-                )
+                    for issue in matching_issues:
+                        issue.is_resolved = True
 
-                st.success(
-                    f"Attendance saved for "
-                    f"{selected_athlete.user.full_name} on "
-                    f"{payload.log_date.strftime('%d/%m/%Y')}"
-                    f"{resolved_message}."
-                )
-                st.rerun()
+                    session.commit()
+
+                    resolved_message = (
+                        f" ({len(matching_issues)} issue resolved!)"
+                        if matching_issues
+                        else ""
+                    )
+
+                    st.success(
+                        f"Attendance saved for "
+                        f"{selected_athlete.user.full_name} on "
+                        f"{payload.log_date.strftime('%d/%m/%Y')}"
+                        f"{resolved_message}."
+                    )
+                    st.rerun()
 
     elif nav_page == "Tournaments":
         st.subheader("🏆 Committee Scheduled Tournaments")
@@ -730,26 +979,36 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             ]
 
             if coach_entries:
-                part_df = pd.DataFrame(
-                    [
+                part_rows = []
+                for e in coach_entries:
+                    pos_text, score_text = split_grade_position_score(e.grade, e.withdrawn)
+                    part_rows.append(
                         {
                             "Athlete": e.athlete.user.full_name,
-                            "Field": e.selected_field or selected_tourn.field,
                             "Status": "Withdrawn" if e.withdrawn else "Joined",
-                            "Grade": e.grade or "Pending",
+                            "Position": pos_text,
+                            "Score": score_text,
                             "Remarks": e.withdraw_reason if e.withdrawn and e.withdraw_reason else (e.remarks or "—"),
                         }
-                        for e in coach_entries
-                    ]
+                    )
+                render_wrapped_table(
+                    part_rows,
+                    columns=[
+                        ("Athlete", "Athlete"),
+                        ("Status", "Status"),
+                        ("Position", "Position"),
+                        ("Score", "Score"),
+                        ("Remarks", "Remarks"),
+                    ],
                 )
-                st.dataframe(part_df, width="stretch", hide_index=True)
         else:
             st.info("No tournaments scheduled by the committee yet.")
 
-        if selected_tourn and my_entries:
+        ungraded_entries = [e for e in my_entries if not e.grade]
+        if selected_tourn and ungraded_entries:
             my_athlete_options = {
-                f"{e.athlete.user.full_name} ({e.athlete.sport})": e.athlete
-                for e in my_entries
+                e.athlete.user.full_name: e.athlete
+                for e in ungraded_entries
             }
             selected_tourn_athlete_label = st.selectbox(
                 "Select Athlete to Score",
@@ -797,11 +1056,12 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                         ],
                     )
 
-                game_score = st.slider(
+                game_score = st.number_input(
                     "Coach Game Performance Score (0–100)",
                     min_value=0,
                     max_value=100,
                     value=80,
+                    step=1,
                 )
 
                 coach_feedback = st.text_area(
@@ -870,6 +1130,8 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
 
                     except Exception as exc:
                         st.error(f"Validation error: {exc}")
+        elif selected_tourn and my_entries:
+            st.success("All participating athletes in this tournament have been graded.")
         elif selected_tourn:
             st.info("None of your athletes have joined this tournament yet.")
 
@@ -1049,106 +1311,38 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
         )
 
         if timeline:
-            render_wrapped_table(
-                timeline,
-                columns=[
-                    ("date", "Date"),
-                    ("type", "Type"),
-                    ("title", "Event"),
-                    ("details", "Details"),
-                ],
-            )
+            tf1, tf2, tf3 = st.columns(3)
+            with tf1:
+                type_opts = ["All"] + sorted({row["type"] for row in timeline})
+                chosen_type = st.selectbox("Filter by Type", type_opts, key="coach_tl_type")
+            with tf2:
+                date_opts = ["All"] + sorted({row["date"] for row in timeline}, reverse=True)
+                chosen_date = st.selectbox("Filter by Date", date_opts, key="coach_tl_date")
+            with tf3:
+                source_opts = ["All", "Coach", "Athlete", "Committee"]
+                chosen_source = st.selectbox("Filter by Role", source_opts, key="coach_tl_role")
 
-    elif nav_page == "Add Athlete":
-        require_permission(auth_user, Permission.CREATE_ATHLETE)
-
-        st.subheader("Register New Athlete")
-        st.caption(
-            "New athletes receive login credentials immediately and appear "
-            "across Coach, Committee, and Parent portals."
-        )
-
-        parents = list_users_by_role(session, UserRole.PARENT)
-
-        with st.form("coach_create_athlete_form"):
-            name_col, profile_col = st.columns(2)
-
-            with name_col:
-                athlete_name = st.text_input(
-                    "Athlete Full Name",
-                    placeholder="e.g., Alex Morgan",
+            filtered_tl = [
+                row
+                for row in timeline
+                if (chosen_type == "All" or row["type"] == chosen_type)
+                and (chosen_date == "All" or row["date"] == chosen_date)
+                and (
+                    chosen_source == "All"
+                    or chosen_source.lower() in row["type"].lower()
+                    or chosen_source.lower() in row["title"].lower()
+                    or (chosen_source == "Coach" and row["type"] == "Monthly Score")
                 )
-                athlete_email = st.text_input(
-                    "Login Email",
-                    placeholder="alex@pulse.org",
+            ]
+            if filtered_tl:
+                render_wrapped_table(
+                    filtered_tl,
+                    columns=[
+                        ("date", "Date"),
+                        ("type", "Type"),
+                        ("title", "Event"),
+                        ("details", "Details"),
+                    ],
                 )
-                athlete_password = st.text_input(
-                    "Initial Password (min 6 chars)",
-                    type="password",
-                    placeholder="Set login password",
-                )
-
-            with profile_col:
-                athlete_sport = st.text_input(
-                    "Sport",
-                    value="Track & Field",
-                )
-                athlete_age = st.text_input(
-                    "Age Group",
-                    value="U18",
-                )
-                athlete_tier = st.selectbox(
-                    "Scholarship Tier",
-                    ["Full Scholarship", "Partial Scholarship"],
-                )
-
-            parent_map = {"Unassigned": None}
-
-            for parent in parents:
-                parent_map[parent.full_name] = parent.id
-
-            selected_parent = st.selectbox(
-                "Link Parent / Guardian (Optional)",
-                list(parent_map.keys()),
-            )
-
-            if st.form_submit_button(
-                "Add Athlete & Generate Credentials",
-                type="primary",
-            ):
-                try:
-                    payload = CreateUserInput(
-                        full_name=athlete_name,
-                        email=athlete_email,
-                        password=athlete_password,
-                        role=UserRole.ATHLETE,
-                        sport=athlete_sport,
-                        age_group=athlete_age,
-                        scholarship_tier=athlete_tier,
-                        coach_id=auth_user.user_id,
-                        parent_id=parent_map[selected_parent],
-                    )
-
-                    created = create_platform_user(session, payload)
-                    created.is_active = False
-                    session.commit()
-
-                    st.session_state["coach_created_athlete"] = {
-                        "name": created.full_name,
-                        "email": created.email,
-                        "password": athlete_password,
-                    }
-                    st.rerun()
-
-                except Exception as exc:
-                    st.error(f"Could not add athlete: {exc}")
-
-        if "coach_created_athlete" in st.session_state:
-            credentials = st.session_state.pop("coach_created_athlete")
-
-            st.success(
-                f"Athlete **{credentials['name']}** submitted for committee approval! "
-                f"Once approved, they can sign in with "
-                f"Email: `{credentials['email']}` | "
-                f"Password: `{credentials['password']}`"
-            )
+            else:
+                st.info("No timeline entries match the selected filters.")
