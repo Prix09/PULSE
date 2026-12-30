@@ -233,7 +233,7 @@ def build_monthly_trend_chart(monthly_scores: list) -> go.Figure:
             family='"Source Sans Pro", "Segoe UI", sans-serif',
             color=font_color,
         ),
-        height=340,
+        height=360,
         margin=dict(l=55, r=30, t=55, b=48),
         showlegend=False,
     )
@@ -597,7 +597,7 @@ def build_weekly_improvement_chart(weekly_rows: list) -> go.Figure:
             family='"Source Sans Pro", sans-serif',
             color=font_color,
         ),
-        height=340,
+        height=360,
         margin=dict(l=55, r=30, t=55, b=48),
         showlegend=False,
     )
