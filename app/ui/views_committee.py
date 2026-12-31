@@ -1,11 +1,13 @@
 
 from datetime import date, datetime, timedelta, timezone
+import html
 
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import Permission, require_permission
+from app.auth import Permission, hash_password, require_permission
 from app.config import format_local_datetime, format_review_month, split_grade_position_score
 from app.models import (
     AthleteProfile,
@@ -18,9 +20,9 @@ from app.models import (
     ScholarshipDecision,
     Tournament,
     TournamentEntry,
+    TournamentResult,
     User,
     UserRole,
-    AthleteContextNote,
     WeeklyProgress,
 )
 from app.schemas import AuthenticatedUser, CreateUserInput, ScholarshipDecisionInput
@@ -53,6 +55,342 @@ from app.ui.styles import (
     render_month_selector_sidebar,
     render_wrapped_table,
 )
+
+
+def _auto_generate_tournament_results(
+    session: Session,
+    tournament: Tournament,
+    active_entries: list[TournamentEntry],
+    publisher_id: int,
+) -> None:
+    scored_items = []
+    for e in active_entries:
+        if e.grade:
+            continue
+        latest_m = session.scalar(
+            select(MonthlyScore)
+            .where(MonthlyScore.athlete_id == e.athlete_id)
+            .order_by(MonthlyScore.review_month.desc())
+            .limit(1)
+        )
+        base = float(latest_m.composite_score) if latest_m else 76.0
+        offset = ((tournament.id * 17 + e.athlete_id * 13) % 15) - 7
+        score_val = int(max(45, min(98, round(base + offset))))
+        scored_items.append((score_val, e))
+
+    scored_items.sort(key=lambda item: (-item[0], item[1].athlete_id))
+    for rank, (score_val, e) in enumerate(scored_items, start=1):
+        if rank == 1:
+            position = "1st Place"
+        elif rank == 2:
+            position = "2nd Place"
+        elif rank == 3:
+            position = "3rd Place"
+        elif score_val >= 75:
+            position = "Win"
+        elif score_val >= 60:
+            position = "Draw"
+        else:
+            position = "Participated"
+
+        if score_val >= 80:
+            remarks = "Strong tactical execution and composure."
+        elif score_val >= 65:
+            remarks = "Solid effort; refine consistency and footwork."
+        else:
+            remarks = "Needs focused drill work and match stamina."
+
+        e.grade = f"{position} ({score_val}/100)"
+        e.remarks = remarks
+        e.coach_id = e.athlete.coach_id or publisher_id
+
+        existing_tr = session.scalar(
+            select(TournamentResult).where(
+                TournamentResult.athlete_id == e.athlete_id,
+                TournamentResult.tournament_name == tournament.name,
+                TournamentResult.game_date == tournament.tournament_date,
+            )
+        )
+        if existing_tr is None:
+            session.add(
+                TournamentResult(
+                    athlete_id=e.athlete_id,
+                    coach_id=e.athlete.coach_id or publisher_id,
+                    tournament_name=tournament.name,
+                    game_date=tournament.tournament_date,
+                    opponent_or_event=e.selected_field or tournament.field,
+                    result_outcome=position,
+                    game_score=float(score_val),
+                    coach_feedback=remarks,
+                )
+            )
+
+
+def _render_committee_flip_cards(
+    cards: list[dict[str, object]],
+    dark_mode: bool,
+) -> None:
+    if dark_mode:
+        card_bg = "rgba(30, 41, 59, 0.88)"
+        back_bg = "rgba(23, 33, 49, 0.96)"
+        border_col = "rgba(148, 163, 184, 0.25)"
+        title_col = "#CBD5E1"
+        val_col = "#F8FAFC"
+        sub_col = "#94A3B8"
+        accent_col = "#F2A885"
+    else:
+        card_bg = "rgba(255, 255, 255, 0.84)"
+        back_bg = "rgba(255, 249, 245, 0.96)"
+        border_col = "rgba(125, 162, 199, 0.25)"
+        title_col = "#3B4A5A"
+        val_col = "#1E293B"
+        sub_col = "#64748B"
+        accent_col = "#D97A54"
+
+    cards_html = []
+    for c in cards:
+        title_esc = html.escape(str(c["title"]))
+        val_esc = html.escape(str(c["value"]))
+        items = c["items"] or ["None"]
+        items_html = "".join(
+            f"<div class='back-item'>• {html.escape(str(item))}</div>"
+            for item in items
+        )
+        cards_html.append(
+            f"""
+            <div class="flip-card">
+              <div class="flip-inner">
+                <div class="flip-front">
+                  <div class="card-title">{title_esc}</div>
+                  <div class="card-value">{val_esc}</div>
+                </div>
+                <div class="flip-back">
+                  <div class="back-title">{title_esc}</div>
+                  <div class="back-list">{items_html}</div>
+                </div>
+              </div>
+            </div>
+            """
+        )
+
+    full_html = f"""
+    <html>
+    <head>
+      <link rel="preconnect" href="https://fonts.googleapis.com">
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+      <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+      <style>
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+          background: transparent;
+          font-family: "Plus Jakarta Sans", "DM Sans", sans-serif;
+          padding: 4px 2px 18px 2px;
+        }}
+        .grid {{
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 10px;
+        }}
+        .flip-card {{
+          perspective: 1000px;
+          height: 76px;
+          position: relative;
+          z-index: 1;
+        }}
+        .flip-card:hover {{
+          z-index: 30;
+        }}
+        .flip-inner {{
+          position: relative;
+          width: 100%;
+          height: 100%;
+          transition: transform 0.5s cubic-bezier(0.4, 0.2, 0.2, 1);
+          transform-style: preserve-3d;
+        }}
+        .flip-card:hover .flip-inner {{
+          transform: rotateY(180deg);
+        }}
+        .flip-front, .flip-back {{
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          backface-visibility: hidden;
+          border-radius: 12px;
+          border: 1px solid {border_col};
+          padding: 10px 14px;
+          box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+        }}
+        .flip-front {{
+          height: 76px;
+          background: {card_bg};
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+        }}
+        .flip-back {{
+          min-height: 76px;
+          max-height: 165px;
+          background: {back_bg};
+          transform: rotateY(180deg);
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+        }}
+        .card-title {{
+          font-family: "Plus Jakarta Sans", sans-serif;
+          font-size: 12.5px;
+          font-weight: 600;
+          letter-spacing: 0.01em;
+          color: {title_col};
+        }}
+        .card-value {{
+          font-family: "Space Grotesk", sans-serif;
+          font-size: 24px;
+          font-weight: 700;
+          color: {val_col};
+          line-height: 1.1;
+        }}
+        .back-title {{
+          font-family: "Space Grotesk", sans-serif;
+          font-size: 12px;
+          font-weight: 700;
+          color: {accent_col};
+          border-bottom: 1px solid {border_col};
+          padding-bottom: 3px;
+        }}
+        .back-list {{
+          overflow-y: auto;
+          font-size: 12px;
+          color: {val_col};
+          line-height: 1.45;
+          padding-right: 4px;
+        }}
+        .back-item {{
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }}
+      </style>
+    </head>
+    <body>
+      <div class="grid">
+        {''.join(cards_html)}
+      </div>
+    </body>
+    </html>
+    """
+    components.html(full_html, height=215)
+
+
+def _render_pending_approvals(
+    session: Session,
+    pending_users: list[User],
+    coaches: list[User],
+    key_prefix: str,
+) -> None:
+    for p_user in pending_users:
+        with st.container(border=True):
+            if p_user.role == UserRole.ATHLETE and p_user.athlete_profile:
+                ath_prof = p_user.athlete_profile
+                matching_coaches = [
+                    c for c in coaches
+                    if (c.sport or "Badminton").strip().lower() == ath_prof.sport.strip().lower()
+                ]
+                req_parent = ath_prof.requested_parent_name or "None requested"
+                st.markdown(
+                    f"**{p_user.full_name}** ({p_user.email}) — **Athlete** • "
+                    f"Sport: **{ath_prof.sport}** ({ath_prof.age_group} • {ath_prof.scholarship_tier}) • "
+                    f"Requested Parent: **{req_parent}**"
+                )
+                if not matching_coaches:
+                    st.error(
+                        f"No active coach found for '{ath_prof.sport}'. "
+                        "Please approve or add a coach for this sport first."
+                    )
+                ap_c1, ap_c2, ap_c3, ap_c4, ap_c5 = st.columns([1.5, 1.7, 1.5, 0.9, 0.9])
+                with ap_c1:
+                    coach_pick_map = {c.full_name: c.id for c in matching_coaches}
+                    chosen_coach_name = st.selectbox(
+                        "Assign Coach",
+                        list(coach_pick_map.keys()) if coach_pick_map else ["No coach available"],
+                        key=f"{key_prefix}_assign_coach_{p_user.id}",
+                    )
+                with ap_c2:
+                    parent_email_input = st.text_input(
+                        "Parent Email ID (optional)",
+                        placeholder="parent@pulse.org",
+                        key=f"{key_prefix}_parent_email_{p_user.id}",
+                    )
+                with ap_c3:
+                    parent_pass_input = st.text_input(
+                        "Parent Password",
+                        type="password",
+                        placeholder="min 6 chars",
+                        key=f"{key_prefix}_parent_pass_{p_user.id}",
+                    )
+                with ap_c4:
+                    st.write("")
+                    if st.button(
+                        "Approve",
+                        key=f"{key_prefix}_approve_{p_user.id}",
+                        type="primary",
+                        disabled=not bool(coach_pick_map),
+                        width="stretch",
+                    ):
+                        ath_prof.coach_id = coach_pick_map[chosen_coach_name]
+                        p_email_clean = parent_email_input.strip().lower()
+                        if p_email_clean:
+                            existing_parent = session.scalar(
+                                select(User).where(User.email == p_email_clean)
+                            )
+                            if existing_parent is not None:
+                                if existing_parent.role != UserRole.PARENT:
+                                    st.error(f"Email '{p_email_clean}' belongs to a non-parent account.")
+                                    st.stop()
+                                ath_prof.parent_id = existing_parent.id
+                            else:
+                                if len(parent_pass_input) < 6:
+                                    st.error("Please enter a Parent Password (min 6 chars).")
+                                    st.stop()
+                                new_parent = User(
+                                    email=p_email_clean,
+                                    full_name=ath_prof.requested_parent_name or f"{p_user.full_name} Parent",
+                                    password_hash=hash_password(parent_pass_input),
+                                    role=UserRole.PARENT,
+                                    is_active=True,
+                                )
+                                session.add(new_parent)
+                                session.flush()
+                                ath_prof.parent_id = new_parent.id
+                        p_user.is_active = True
+                        session.commit()
+                        st.success(f"Approved {p_user.full_name} and assigned {chosen_coach_name}.")
+                        st.rerun()
+                with ap_c5:
+                    st.write("")
+                    if st.button("Reject", key=f"{key_prefix}_reject_{p_user.id}", width="stretch"):
+                        session.delete(p_user)
+                        session.commit()
+                        st.rerun()
+            else:
+                role_info = f" • Sport: **{p_user.sport or 'Badminton'}**" if p_user.role == UserRole.COACH else ""
+                st.markdown(
+                    f"**{p_user.full_name}** ({p_user.email}) — **{p_user.role.value.title()}**{role_info}"
+                )
+                ap_c1, ap_c2, _ = st.columns([1.2, 1.2, 3.6])
+                with ap_c1:
+                    if st.button("Approve", key=f"{key_prefix}_approve_{p_user.id}", type="primary", width="stretch"):
+                        p_user.is_active = True
+                        session.commit()
+                        st.success(f"Approved {p_user.full_name}.")
+                        st.rerun()
+                with ap_c2:
+                    if st.button("Reject", key=f"{key_prefix}_reject_{p_user.id}", width="stretch"):
+                        session.delete(p_user)
+                        session.commit()
+                        st.rerun()
 
 
 def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> None:
@@ -98,24 +436,14 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
         1 for row in rows if row["decision_category"] == "Pending"
     )
 
-    committee_pending_athletes = list(
+    committee_pending_users = list(
         session.scalars(
             select(User)
-            .where(
-                User.role == UserRole.ATHLETE,
-                User.is_active.is_(False),
-            )
+            .where(User.is_active.is_(False))
             .order_by(User.created_at.desc())
         )
     )
     committee_missing_alerts = detect_missing_data_alerts(session, review_month)
-    committee_context_notes = list(
-        session.scalars(
-            select(AthleteContextNote)
-            .where(AthleteContextNote.review_month == review_month)
-            .order_by(AthleteContextNote.created_at.desc())
-        )
-    )
     committee_complaints = list(
         session.scalars(
             select(Complaint)
@@ -127,8 +455,10 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
         )
     )
     notifs = []
-    for p_user in committee_pending_athletes:
-        notifs.append(("info", f"⏳ **Pending Athlete Approval:** {p_user.full_name} ({p_user.email})"))
+    for p_user in committee_pending_users:
+        notifs.append(
+            ("info", f"⏳ **Pending {p_user.role.value.title()} Approval:** {p_user.full_name} ({p_user.email})")
+        )
     for comp in committee_complaints:
         notifs.append(("warning", f"📣 **Complaint — {comp.athlete.user.full_name} ({comp.category}):** {comp.subject}"))
     for alert in committee_missing_alerts:
@@ -150,6 +480,18 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
             for alert in detect_missing_data_alerts(session, review_month)
             if alert["athlete_id"] not in notified_ids
         ]
+
+        if committee_pending_users:
+            with st.expander(
+                f"⏳ Pending Registration Approvals ({len(committee_pending_users)})",
+                expanded=True,
+            ):
+                _render_pending_approvals(
+                    session,
+                    committee_pending_users,
+                    list_users_by_role(session, UserRole.COACH),
+                    "ov",
+                )
 
         if committee_complaints:
             with st.expander(
@@ -213,25 +555,69 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
 
         athletes = list_users_by_role(session, UserRole.ATHLETE)
         coaches = list_users_by_role(session, UserRole.COACH)
-        sports_count = len(
+        sports_list = sorted(
             {
-                s.strip().lower()
+                s.strip()
                 for s in (
                     [a.athlete_profile.sport for a in athletes if a.athlete_profile and a.athlete_profile.sport]
                     + [c.sport for c in coaches if c.sport]
                 )
-                if s.strip()
+                if s and s.strip()
             }
         )
-        kpi_r1_c1, kpi_r1_c2, kpi_r1_c3 = st.columns(3)
-        kpi_r1_c1.metric("Number of Athletes", len(athletes))
-        kpi_r1_c2.metric("Number of Coaches", len(coaches))
-        kpi_r1_c3.metric("Number of Sports", sports_count)
-
-        kpi_r2_c1, kpi_r2_c2, kpi_r2_c3 = st.columns(3)
-        kpi_r2_c1.metric("Critical Flagged", len(flagged))
-        kpi_r2_c2.metric("Early Warning", len(early_warnings))
-        kpi_r2_c3.metric("Pending Decisions", pending_count)
+        pending_decision_names = [
+            row["athlete_name"]
+            for row in rows
+            if row["decision_category"] == "Pending"
+        ]
+        flip_cards = [
+            {
+                "title": "Number of Athletes",
+                "value": len(athletes),
+                "items": [
+                    f"{a.full_name} — {a.athlete_profile.sport if a.athlete_profile else 'Badminton'}"
+                    for a in athletes
+                ],
+            },
+            {
+                "title": "Number of Coaches",
+                "value": len(coaches),
+                "items": [
+                    f"{c.full_name} — {c.sport or 'Badminton'}"
+                    for c in coaches
+                ],
+            },
+            {
+                "title": "Number of Sports",
+                "value": len(sports_list),
+                "items": sports_list,
+            },
+            {
+                "title": "Critical Flagged",
+                "value": len(flagged),
+                "items": [
+                    f"{r['athlete_name']} ({r['composite_score']:.1f})"
+                    for r in flagged
+                ],
+            },
+            {
+                "title": "Early Warning",
+                "value": len(early_warnings),
+                "items": [
+                    f"{r['athlete_name']} ({r['composite_score']:.1f})"
+                    for r in early_warnings
+                ],
+            },
+            {
+                "title": "Pending Decisions",
+                "value": pending_count,
+                "items": pending_decision_names,
+            },
+        ]
+        _render_committee_flip_cards(
+            flip_cards,
+            st.session_state.get("pulse_dark_mode", False),
+        )
 
         if flagged or early_warnings:
             st.subheader("🚨 Pre-Meeting Watchlist")
@@ -849,8 +1235,13 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                 select(Tournament).order_by(Tournament.tournament_date.desc())
             )
         )
-        tab_new, tab_sched, tab_edit = st.tabs(
-            ["➕ Schedule Tournament", "🏆 Scheduled & Performances", "✏️ Edit Tournament"]
+        tab_new, tab_sched, tab_edit, tab_results = st.tabs(
+            [
+                "➕ Schedule Tournament",
+                "🏆 Scheduled & Performances",
+                "✏️ Edit Tournament",
+                "🏅 Publish Results",
+            ]
         )
 
         with tab_sched:
@@ -872,19 +1263,20 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                         if (e.coach or e.athlete.coach)
                     }
                 )
-                f_col0, f_col1, f_col2, f_col3 = st.columns(4)
-                with f_col0:
-                    tourn_filter = st.selectbox(
-                        "Filter by Tournament",
-                        ["All"] + [t.name for t in tournaments],
-                        key="comm_tourn_name_filter",
-                    )
-                with f_col1:
-                    field_filter = st.selectbox("Filter by Sport / Field", field_options, key="comm_tourn_field_filter")
-                with f_col2:
-                    coach_filter = st.selectbox("Filter by Coach", coach_options, key="comm_tourn_coach_filter")
-                with f_col3:
-                    status_filter = st.selectbox("Filter by Status", ["All", "Joined", "Withdrawn"], key="comm_tourn_status_filter")
+                with st.expander("🔍 Filters", expanded=False):
+                    f_col0, f_col1, f_col2, f_col3 = st.columns(4)
+                    with f_col0:
+                        tourn_filter = st.selectbox(
+                            "Filter by Tournament",
+                            ["All"] + [t.name for t in tournaments],
+                            key="comm_tourn_name_filter",
+                        )
+                    with f_col1:
+                        field_filter = st.selectbox("Filter by Sport / Field", field_options, key="comm_tourn_field_filter")
+                    with f_col2:
+                        coach_filter = st.selectbox("Filter by Coach", coach_options, key="comm_tourn_coach_filter")
+                    with f_col3:
+                        status_filter = st.selectbox("Filter by Status", ["All", "Joined", "Withdrawn"], key="comm_tourn_status_filter")
 
                 visible_tournaments = [
                     t for t in tournaments
@@ -1055,6 +1447,96 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
                             st.success(f"Updated '{target_tourn.name}'.")
                             st.rerun()
 
+        with tab_results:
+            st.subheader("Publish Tournament Results")
+            eligible_tourns = [
+                t for t in tournaments if t.tournament_date <= date.today()
+            ]
+            if not eligible_tourns:
+                st.info("No past or present tournaments available to publish results yet.")
+            else:
+                res_tourn_map = {
+                    f"{t.name} — {t.field} ({t.tournament_date.strftime('%d/%m/%Y')})": t
+                    for t in eligible_tourns
+                }
+                chosen_res_label = st.selectbox(
+                    "Select Completed / Current Tournament",
+                    list(res_tourn_map.keys()),
+                    key="comm_res_tourn_select",
+                )
+                res_tourn = res_tourn_map[chosen_res_label]
+                res_entries = list(
+                    session.scalars(
+                        select(TournamentEntry).where(
+                            TournamentEntry.tournament_id == res_tourn.id
+                        )
+                    )
+                )
+                active_res_entries = [e for e in res_entries if not e.withdrawn]
+
+                if not active_res_entries:
+                    st.info("No participating athletes in this tournament yet.")
+                else:
+                    if res_tourn.results_published and any(not e.grade for e in active_res_entries):
+                        _auto_generate_tournament_results(
+                            session,
+                            res_tourn,
+                            active_res_entries,
+                            auth_user.user_id,
+                        )
+                        session.commit()
+
+                    res_rows = []
+                    for e in active_res_entries:
+                        pos_text, score_text = split_grade_position_score(e.grade, False)
+                        c_name = e.athlete.coach.full_name if e.athlete.coach else "—"
+                        res_rows.append(
+                            {
+                                "Athlete": e.athlete.user.full_name,
+                                "Field": e.selected_field or res_tourn.field,
+                                "Coach": c_name,
+                                "Position": pos_text,
+                                "Score": score_text,
+                                "Remarks": e.remarks or "—",
+                            }
+                        )
+                    render_wrapped_table(
+                        res_rows,
+                        columns=[
+                            ("Athlete", "Athlete"),
+                            ("Field", "Field"),
+                            ("Coach", "Coach"),
+                            ("Position", "Position"),
+                            ("Score", "Score"),
+                            ("Remarks", "Remarks"),
+                        ],
+                    )
+
+                    if res_tourn.results_published:
+                        st.success(
+                            f"Results for '{res_tourn.name}' are published. "
+                            "Participating athletes and their coaches have been notified."
+                        )
+                    else:
+                        if st.button(
+                            "📢 Publish Tournament Results",
+                            key=f"publish_res_{res_tourn.id}",
+                            type="primary",
+                        ):
+                            _auto_generate_tournament_results(
+                                session,
+                                res_tourn,
+                                active_res_entries,
+                                auth_user.user_id,
+                            )
+                            res_tourn.results_published = True
+                            session.commit()
+                            st.success(
+                                f"Published results for '{res_tourn.name}'! "
+                                "Participating athletes and their coaches have been notified."
+                            )
+                            st.rerun()
+
     elif nav_page == "Complaints":
         st.subheader("📣 Athlete Complaints (Escalated to Committee)")
         comm_complaints = list(
@@ -1105,6 +1587,65 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
 
     elif nav_page == "User Management":
         require_permission(auth_user, Permission.MANAGE_USERS)
+
+        coaches = list_users_by_role(session, UserRole.COACH)
+        parents = list_users_by_role(session, UserRole.PARENT)
+
+        pending_users = list(
+            session.scalars(
+                select(User)
+                .where(User.is_active.is_(False))
+                .order_by(User.created_at.desc())
+            )
+        )
+        if pending_users:
+            st.subheader(f"⏳ Pending Registration Approvals ({len(pending_users)})")
+            _render_pending_approvals(session, pending_users, coaches, "um")
+
+        all_athletes_list = list(
+            session.scalars(
+                select(AthleteProfile).order_by(AthleteProfile.id.asc())
+            )
+        )
+        unassigned_athletes = [
+            a for a in all_athletes_list
+            if a.user and a.user.is_active and a.coach_id is None
+        ]
+        if unassigned_athletes:
+            st.subheader(f"🎓 Assign Coach to Unassigned Athletes ({len(unassigned_athletes)})")
+            for u_ath in unassigned_athletes:
+                matching_c = [
+                    c for c in coaches
+                    if (c.sport or "Badminton").strip().lower() == u_ath.sport.strip().lower()
+                ]
+                with st.container(border=True):
+                    ua_c1, ua_c2, ua_c3 = st.columns([2.2, 2.0, 1.0])
+                    with ua_c1:
+                        st.markdown(
+                            f"**{u_ath.user.full_name}** ({u_ath.user.email})  \n"
+                            f"Sport: **{u_ath.sport}** • {u_ath.age_group} • {u_ath.scholarship_tier}"
+                        )
+                    with ua_c2:
+                        c_map = {c.full_name: c.id for c in matching_c}
+                        chosen_c_name = st.selectbox(
+                            "Select Coach",
+                            list(c_map.keys()) if c_map else ["No coach available for this sport"],
+                            key=f"um_unassigned_coach_{u_ath.id}",
+                        )
+                    with ua_c3:
+                        st.write("")
+                        if st.button(
+                            "Assign",
+                            key=f"um_assign_btn_{u_ath.id}",
+                            type="primary",
+                            disabled=not bool(c_map),
+                            width="stretch",
+                        ):
+                            u_ath.coach_id = c_map[chosen_c_name]
+                            session.commit()
+                            st.success(f"Assigned {chosen_c_name} to {u_ath.user.full_name}.")
+                            st.rerun()
+
         st.subheader("Add New Platform Member")
 
         role_label_map = {
@@ -1120,14 +1661,6 @@ def render_committee_view(session: Session, auth_user: AuthenticatedUser) -> Non
             key="comm_new_user_role",
         )
         selected_role = role_label_map[selected_role_label]
-
-        coaches = list_users_by_role(session, UserRole.COACH)
-        parents = list_users_by_role(session, UserRole.PARENT)
-        all_athletes_list = list(
-            session.scalars(
-                select(AthleteProfile).order_by(AthleteProfile.id.asc())
-            )
-        )
         athlete_link_map = {a.user.full_name: a for a in all_athletes_list}
 
         with st.form("committee_create_user_form"):

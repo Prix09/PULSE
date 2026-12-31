@@ -121,6 +121,23 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             f"🏆 **Tournament Scheduled:** {t.name} ({t.field}) on "
             f"{t.tournament_date.strftime('%d/%m/%Y')}",
         ))
+    my_tourn_entries = list(
+        session.scalars(
+            select(TournamentEntry).where(
+                TournamentEntry.athlete_id == profile.id,
+                TournamentEntry.withdrawn.is_(False),
+            )
+        )
+    )
+    for e in my_tourn_entries:
+        if e.tournament.results_published or e.grade:
+            pos_txt, score_txt = split_grade_position_score(e.grade)
+            notifs.append((
+                "info",
+                f"🏅 **Tournament Results Out:** {e.tournament.name} "
+                f"({e.tournament.tournament_date.strftime('%d/%m/%Y')}) — "
+                f"Position: {pos_txt} | Score: {score_txt}",
+            ))
     if missing_monthly:
         notifs.append((
             "info",
@@ -232,44 +249,54 @@ def render_athlete_view(session: Session, auth_user: AuthenticatedUser) -> None:
             with st.form("athlete_self_attendance_form"):
                 a_col1, a_col2, a_col3 = st.columns(3)
                 with a_col1:
-                    self_att_date = st.date_input("Date", value=date.today(), max_value=date.today(), format="DD/MM/YYYY")
+                    self_att_date = st.date_input(
+                        "Date",
+                        value=date.today(),
+                        min_value=date.today(),
+                        max_value=date.today(),
+                        format="DD/MM/YYYY",
+                        disabled=True,
+                    )
                 with a_col2:
                     self_att_status = st.selectbox("Status", [s.value for s in AttendanceStatus])
                 with a_col3:
                     self_att_mins = st.number_input("Session Minutes", min_value=0, max_value=600, value=90, step=15)
                 self_att_notes = st.text_input("Notes (Optional)", placeholder="Session summary or reason...")
                 if st.form_submit_button("Submit Attendance (Pending Coach Approval)", type="primary"):
-                    existing_att = session.scalar(
-                        select(DailyAttendance).where(
-                            DailyAttendance.athlete_id == profile.id,
-                            DailyAttendance.log_date == self_att_date,
-                        )
-                    )
-                    if existing_att and existing_att.is_confirmed:
-                        st.error("Attendance for this date is already confirmed by your coach.")
-                    elif existing_att:
-                        existing_att.status = AttendanceStatus(self_att_status)
-                        existing_att.session_minutes = int(self_att_mins)
-                        existing_att.notes = self_att_notes.strip()
-                        existing_att.is_confirmed = False
-                        session.commit()
-                        st.success("Attendance updated and sent for coach approval.")
-                        st.rerun()
+                    if self_att_date != date.today():
+                        st.error("You can only log attendance for today.")
                     else:
-                        session.add(
-                            DailyAttendance(
-                                athlete_id=profile.id,
-                                log_date=self_att_date,
-                                status=AttendanceStatus(self_att_status),
-                                session_minutes=int(self_att_mins),
-                                rpe_effort=7,
-                                notes=self_att_notes.strip(),
-                                is_confirmed=False,
+                        existing_att = session.scalar(
+                            select(DailyAttendance).where(
+                                DailyAttendance.athlete_id == profile.id,
+                                DailyAttendance.log_date == self_att_date,
                             )
                         )
-                        session.commit()
-                        st.success("Attendance submitted and awaiting coach confirmation.")
-                        st.rerun()
+                        if existing_att and existing_att.is_confirmed:
+                            st.error("Attendance for this date is already confirmed by your coach.")
+                        elif existing_att:
+                            existing_att.status = AttendanceStatus(self_att_status)
+                            existing_att.session_minutes = int(self_att_mins)
+                            existing_att.notes = self_att_notes.strip()
+                            existing_att.is_confirmed = False
+                            session.commit()
+                            st.success("Attendance updated and sent for coach approval.")
+                            st.rerun()
+                        else:
+                            session.add(
+                                DailyAttendance(
+                                    athlete_id=profile.id,
+                                    log_date=self_att_date,
+                                    status=AttendanceStatus(self_att_status),
+                                    session_minutes=int(self_att_mins),
+                                    rpe_effort=7,
+                                    notes=self_att_notes.strip(),
+                                    is_confirmed=False,
+                                )
+                            )
+                            session.commit()
+                            st.success("Attendance logged for today and sent for coach approval.")
+                            st.rerun()
 
         with tab_issue:
             st.subheader("🚩 Raise an Attendance Issue")

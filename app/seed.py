@@ -490,6 +490,7 @@ def seed_database(session: Session) -> bool:
             tournament_date=today - timedelta(days=2),
             registration_deadline=today - timedelta(days=3),
             is_closed=True,
+            results_published=True,
             created_by_id=committee.id,
         )
         t2 = Tournament(
@@ -498,6 +499,7 @@ def seed_database(session: Session) -> bool:
             tournament_date=today + timedelta(days=1),
             registration_deadline=today,
             is_closed=False,
+            results_published=True,
             created_by_id=committee.id,
         )
         session.add_all([t1, t2])

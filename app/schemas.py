@@ -95,6 +95,7 @@ class CreateUserInput(BaseModel):
 
     coach_id: int | None = None
     parent_id: int | None = None
+    requested_parent_name: str | None = Field(default=None, max_length=255)
 
     @field_validator("email")
     @classmethod

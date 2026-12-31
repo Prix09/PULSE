@@ -109,6 +109,9 @@ class AthleteProfile(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    requested_parent_name: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
 
     sport: Mapped[str] = mapped_column(
         String(120), nullable=False
@@ -583,6 +586,9 @@ class Tournament(Base):
         Date, nullable=True
     )
     is_closed: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    results_published: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
     created_by_id: Mapped[int | None] = mapped_column(

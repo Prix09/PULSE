@@ -150,7 +150,7 @@ def authenticate_user(
         )
     )
 
-    if user is None or not verify_password(password, user.password_hash):
+    if user is None or not user.password_hash or not verify_password(password, user.password_hash):
         logger.warning(
             "Failed login attempt for email: %s",
             normalized_email

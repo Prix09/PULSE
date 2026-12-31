@@ -4,7 +4,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import Permission, require_permission
+from app.auth import Permission, hash_password, require_permission, verify_password
 from app.config import format_local_datetime, format_review_month, split_grade_position_score
 from app.models import (
     AthleteProfile,
@@ -14,6 +14,7 @@ from app.models import (
     ScholarshipDecision,
     Tournament,
     TournamentEntry,
+    User,
     UserRole,
     WeeklyProgress,
 )
@@ -78,6 +79,7 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
             "Attendance",
             "Tournaments",
             "Plan & Decisions",
+            "Change Password",
         ],
         key="parent_nav",
     )
@@ -412,3 +414,22 @@ def render_parent_view(session: Session, auth_user: AuthenticatedUser) -> None:
                 render_decision_table(decisions)
             else:
                 st.caption("No committee decisions recorded yet.")
+
+    elif nav_page == "Change Password":
+        st.subheader("🔑 Change Password")
+        with st.form("parent_change_password_form"):
+            cur_pass = st.text_input("Current Password", type="password", placeholder="••••••••")
+            new_pass = st.text_input("New Password (min 6 chars)", type="password", placeholder="••••••••")
+            conf_pass = st.text_input("Confirm New Password", type="password", placeholder="••••••••")
+            if st.form_submit_button("Update Password", type="primary"):
+                parent_user = session.get(User, auth_user.user_id)
+                if parent_user is None or not verify_password(cur_pass, parent_user.password_hash):
+                    st.error("Current password is incorrect.")
+                elif len(new_pass) < 6:
+                    st.error("New password must be at least 6 characters.")
+                elif new_pass != conf_pass:
+                    st.error("New passwords do not match.")
+                else:
+                    parent_user.password_hash = hash_password(new_pass)
+                    session.commit()
+                    st.success("Password updated successfully!")

@@ -19,7 +19,6 @@ from app.models import (
     MonthlyScore,
     Tournament,
     TournamentEntry,
-    TournamentResult,
     User,
     UserRole,
     WeeklyProgress,
@@ -29,7 +28,6 @@ from app.schemas import (
     DailyAttendanceInput,
     ImprovementPlanInput,
     MonthlyScoreInput,
-    TournamentResultInput,
     WeeklyProgressInput,
 )
 from app.scoring import (
@@ -219,6 +217,16 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             f"🏆 **Committee Tournament:** {t.name} ({t.field}) on "
             f"{t.tournament_date.strftime('%d/%m/%Y')}",
         ))
+        coach_part_entries = [
+            e for e in t.entries
+            if e.athlete.coach_id == auth_user.user_id and not e.withdrawn
+        ]
+        if coach_part_entries and (t.results_published or any(e.grade for e in coach_part_entries)):
+            notifs.append((
+                "info",
+                f"🏅 **Tournament Results Out:** {t.name} ({t.tournament_date.strftime('%d/%m/%Y')}) — "
+                "View & download results in Tournaments.",
+            ))
     for notice in active_notices:
         sender = notice.issued_by.full_name if notice.issued_by else "Committee"
         notifs.append((
@@ -948,10 +956,7 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                     st.rerun()
 
     elif nav_page == "Tournaments":
-        st.subheader("🏆 Committee Scheduled Tournaments")
-
-        selected_tourn = None
-        my_entries = []
+        st.subheader("🏆 Committee Scheduled Tournaments & Results")
 
         if scheduled_tournaments:
             tourn_options = {
@@ -973,9 +978,6 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
             )
             coach_entries = [
                 e for e in entries if e.athlete.coach_id == auth_user.user_id
-            ]
-            my_entries = [
-                e for e in coach_entries if not e.withdrawn
             ]
 
             if coach_entries:
@@ -1001,139 +1003,18 @@ def render_coach_view(session: Session, auth_user: AuthenticatedUser) -> None:
                         ("Remarks", "Remarks"),
                     ],
                 )
+                csv_data = pd.DataFrame(part_rows).to_csv(index=False).encode("utf-8")
+                safe_name = selected_tourn.name.lower().replace(" ", "_")
+                st.download_button(
+                    "📥 Download Tournament Results (CSV)",
+                    data=csv_data,
+                    file_name=f"{safe_name}_results.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.info("None of your athletes participated in this tournament.")
         else:
             st.info("No tournaments scheduled by the committee yet.")
-
-        ungraded_entries = [e for e in my_entries if not e.grade]
-        if selected_tourn and ungraded_entries:
-            my_athlete_options = {
-                e.athlete.user.full_name: e.athlete
-                for e in ungraded_entries
-            }
-            selected_tourn_athlete_label = st.selectbox(
-                "Select Athlete to Score",
-                list(my_athlete_options.keys()),
-                key="tourn_athlete_select",
-            )
-            selected_athlete = my_athlete_options[selected_tourn_athlete_label]
-
-            st.subheader(
-                f"Tournament & Game Scoring — "
-                f"{selected_athlete.user.full_name}"
-            )
-
-            with st.form("coach_tournament_form"):
-                tournament_col, details_col = st.columns(2)
-
-                with tournament_col:
-                    tournament_name = st.text_input(
-                        "Tournament / Competition Name",
-                        value=selected_tourn.name,
-                        disabled=True,
-                    )
-                    event_name = st.text_input(
-                        "Game / Heat / Opponent",
-                        placeholder="e.g., 400m Final or vs. Central High",
-                    )
-
-                with details_col:
-                    game_date = st.date_input(
-                        "Game Date",
-                        value=selected_tourn.tournament_date,
-                        format="DD/MM/YYYY",
-                        disabled=True,
-                    )
-                    outcome = st.selectbox(
-                        "Game Outcome",
-                        [
-                            "Win",
-                            "Loss",
-                            "Draw",
-                            "1st Place",
-                            "2nd Place",
-                            "3rd Place",
-                            "Participated",
-                        ],
-                    )
-
-                game_score = st.number_input(
-                    "Coach Game Performance Score (0–100)",
-                    min_value=0,
-                    max_value=100,
-                    value=80,
-                    step=1,
-                )
-
-                coach_feedback = st.text_area(
-                    "Coach Game Feedback",
-                    placeholder=(
-                        "Evaluate tactical execution, composure under pressure, "
-                        "and key takeaways..."
-                    ),
-                )
-
-                if st.form_submit_button(
-                    "Save Tournament Score & Feedback",
-                    type="primary",
-                ):
-                    try:
-                        payload = TournamentResultInput(
-                            athlete_id=selected_athlete.id,
-                            coach_id=auth_user.user_id,
-                            tournament_name=selected_tourn.name,
-                            game_date=selected_tourn.tournament_date,
-                            opponent_or_event=event_name.strip(),
-                            result_outcome=outcome,
-                            game_score=float(game_score),
-                            coach_feedback=coach_feedback.strip(),
-                        )
-
-                        session.add(
-                            TournamentResult(**payload.model_dump())
-                        )
-                        matching_entry = session.scalar(
-                            select(TournamentEntry).where(
-                                TournamentEntry.tournament_id == selected_tourn.id,
-                                TournamentEntry.athlete_id == selected_athlete.id,
-                            )
-                        )
-                        if matching_entry:
-                            matching_entry.grade = f"{outcome} ({payload.game_score:.0f}/100)"
-                            matching_entry.remarks = payload.coach_feedback
-                            matching_entry.coach_id = auth_user.user_id
-                        session.commit()
-
-                        vector_service.index_document(
-                            doc_id=(
-                                f"tournament_{selected_athlete.id}_"
-                                f"{payload.game_date}_"
-                                f"{payload.tournament_name[:20]}"
-                            ),
-                            text=(
-                                f"Tournament ({payload.tournament_name}, "
-                                f"{payload.game_date.strftime('%d/%m/%Y')}, "
-                                f"score={payload.game_score}): "
-                                f"{payload.coach_feedback}"
-                            ),
-                            metadata={
-                                "athlete_id": selected_athlete.id,
-                                "type": "tournament",
-                            },
-                        )
-
-                        st.success(
-                            f"Saved tournament score "
-                            f"({payload.game_score:.1f}/100) for "
-                            f"{selected_athlete.user.full_name}."
-                        )
-                        st.rerun()
-
-                    except Exception as exc:
-                        st.error(f"Validation error: {exc}")
-        elif selected_tourn and my_entries:
-            st.success("All participating athletes in this tournament have been graded.")
-        elif selected_tourn:
-            st.info("None of your athletes have joined this tournament yet.")
 
     elif nav_page == "Improvement Plan Tracker":
         st.subheader(

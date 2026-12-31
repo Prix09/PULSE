@@ -9,7 +9,11 @@ from app.models import AthleteProfile, User, UserRole
 from app.schemas import CreateUserInput
 
 
-def create_platform_user(session: Session, payload: CreateUserInput) -> User:
+def create_platform_user(
+    session: Session,
+    payload: CreateUserInput,
+    is_active: bool = True,
+) -> User:
     existing_user = session.scalar(
         select(User).where(User.email == payload.email)
     )
@@ -25,7 +29,7 @@ def create_platform_user(session: Session, payload: CreateUserInput) -> User:
         password_hash=hash_password(payload.password),
         role=payload.role,
         sport=(payload.sport.strip() or "Badminton") if payload.role == UserRole.COACH else None,
-        is_active=True,
+        is_active=is_active,
     )
 
     session.add(user)
@@ -36,6 +40,11 @@ def create_platform_user(session: Session, payload: CreateUserInput) -> User:
             user_id=user.id,
             coach_id=payload.coach_id,
             parent_id=payload.parent_id,
+            requested_parent_name=(
+                payload.requested_parent_name.strip()
+                if payload.requested_parent_name and payload.requested_parent_name.strip()
+                else None
+            ),
             sport=payload.sport.strip() or "Badminton",
             age_group=payload.age_group.strip() or "U18",
             scholarship_tier=(
@@ -105,7 +114,13 @@ def list_users_directory(session: Session) -> list[dict[str, str]]:
                 f"• Coach: {coach_name} • Parent: {parent_name}"
             )
         elif user.role == UserRole.COACH:
-            details = f"Sport: {user.sport or 'Badminton'}"
+            coached_names = [
+                a.user.full_name
+                for a in user.coached_athletes
+                if a.user
+            ]
+            athletes_txt = ", ".join(coached_names) if coached_names else "No linked athletes"
+            details = f"Sport: {user.sport or 'Badminton'} • Athletes: {athletes_txt}"
         elif user.role == UserRole.PARENT:
             children_names = [
                 c.user.full_name

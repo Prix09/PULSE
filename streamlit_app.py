@@ -4,7 +4,7 @@ from pathlib import Path
 import streamlit as st
 from sqlalchemy import select
 
-from app.auth import authenticate_user, create_access_token, decode_access_token
+from app.auth import authenticate_user, decode_access_token
 from app.config import logger
 from app.database import Base, engine, get_db_session
 from app.models import User, UserRole
@@ -363,9 +363,17 @@ def _render_login_screen() -> None:
                             email,
                             password,
                         )
+                        pending_user = None
+                        if result is None:
+                            pending_user = session.scalar(
+                                select(User).where(User.email == email.strip().lower())
+                            )
 
                     if result is None:
-                        st.error("Invalid email or password.")
+                        if pending_user is not None and not pending_user.is_active:
+                            st.warning("Your registration is pending Committee approval.")
+                        else:
+                            st.error("Invalid email or password.")
 
                     else:
                         _, token = result
@@ -390,31 +398,6 @@ def _render_login_screen() -> None:
             )
 
             selected_role = role_options[selected_role_label]
-
-            with get_db_session() as session:
-                coaches = list_users_by_role(
-                    session,
-                    UserRole.COACH,
-                )
-
-                parents = list_users_by_role(
-                    session,
-                    UserRole.PARENT,
-                )
-
-                coach_map = {
-                    "Unassigned": None
-                } | {
-                    coach.full_name: coach.id
-                    for coach in coaches
-                }
-
-                parent_map = {
-                    "Unassigned": None
-                } | {
-                    parent.full_name: parent.id
-                    for parent in parents
-                }
 
             with st.form("pulse_register_form"):
                 details_col1, details_col2 = st.columns(2)
@@ -449,7 +432,7 @@ def _render_login_screen() -> None:
                     with athlete_col1:
                         register_sport = st.text_input(
                             "Sport",
-                            value="Track & Field",
+                            value="Badminton",
                         )
 
                         register_age_group = st.text_input(
@@ -466,19 +449,28 @@ def _render_login_screen() -> None:
                             ],
                         )
 
-                        register_parent = st.selectbox(
-                            "Parent / Guardian (Optional)",
-                            list(parent_map.keys()),
+                        register_parent_name = st.text_input(
+                            "Parent / Guardian Name (Optional)",
+                            placeholder="e.g., Priya Lin",
                         )
 
-                else:
-                    register_sport = "Track & Field"
+                elif selected_role == UserRole.COACH:
+                    register_sport = st.text_input(
+                        "Sport",
+                        value="Badminton",
+                    )
                     register_age_group = "U18"
                     register_tier = "Full Scholarship"
-                    register_parent = "Unassigned"
+                    register_parent_name = ""
+
+                else:
+                    register_sport = "Badminton"
+                    register_age_group = "U18"
+                    register_tier = "Full Scholarship"
+                    register_parent_name = ""
 
                 if st.form_submit_button(
-                    "Create Account & Sign In",
+                    "Submit Registration Request",
                     type="primary",
                     width="stretch",
                 ):
@@ -487,30 +479,42 @@ def _render_login_screen() -> None:
 
                     else:
                         try:
-                            payload = CreateUserInput(
-                                full_name=register_name,
-                                email=register_email,
-                                password=register_password,
-                                role=selected_role,
-                                sport=register_sport,
-                                age_group=register_age_group,
-                                scholarship_tier=register_tier,
-                                coach_id=None,
-                                parent_id=parent_map[register_parent],
-                            )
-
                             with get_db_session() as session:
-                                created_user = create_platform_user(
-                                    session,
-                                    payload,
+                                if selected_role == UserRole.ATHLETE:
+                                    sport_clean = register_sport.strip()
+                                    active_coaches = list_users_by_role(session, UserRole.COACH)
+                                    matching_coaches = [
+                                        c for c in active_coaches
+                                        if (c.sport or "Badminton").strip().lower() == sport_clean.lower()
+                                    ]
+                                    if not matching_coaches:
+                                        raise ValueError(
+                                            f"No active coach is available for '{sport_clean}'. Registration cannot be completed."
+                                        )
+
+                                payload = CreateUserInput(
+                                    full_name=register_name,
+                                    email=register_email,
+                                    password=register_password,
+                                    role=selected_role,
+                                    sport=register_sport,
+                                    age_group=register_age_group,
+                                    scholarship_tier=register_tier,
+                                    coach_id=None,
+                                    parent_id=None,
+                                    requested_parent_name=register_parent_name or None,
                                 )
 
-                                token = create_access_token(created_user)
+                                create_platform_user(
+                                    session,
+                                    payload,
+                                    is_active=False,
+                                )
 
-                            st.session_state["pulse_jwt"] = token
-                            st.session_state["show_login"] = False
-
-                            st.rerun()
+                            st.success(
+                                "Registration request sent to the Committee! "
+                                "You will be able to sign in once approved."
+                            )
 
                         except Exception as exc:
                             st.error(f"Registration failed: {exc}")
@@ -590,25 +594,30 @@ def main() -> None:
 
                     if auth_user.role == UserRole.COMMITTEE:
                         with get_db_session() as s_notif:
-                            pending_ath = list(
+                            pending_users = list(
                                 s_notif.scalars(
                                     select(User)
-                                    .where(
-                                        User.role == UserRole.ATHLETE,
-                                        User.is_active.is_(False),
-                                    )
+                                    .where(User.is_active.is_(False))
                                     .order_by(User.created_at.desc())
                                 )
                             )
-                            for p_user in pending_ath:
-                                if st.button(f"Approve {p_user.full_name}", key=f"notif_approve_{p_user.id}", width="stretch"):
-                                    p_user.is_active = True
-                                    s_notif.commit()
-                                    st.rerun()
-                                if st.button(f"Reject {p_user.full_name}", key=f"notif_reject_{p_user.id}", width="stretch"):
-                                    s_notif.delete(p_user)
-                                    s_notif.commit()
-                                    st.rerun()
+                            for p_user in pending_users:
+                                if p_user.role == UserRole.ATHLETE:
+                                    st.caption(
+                                        f"Review athlete **{p_user.full_name}** in **User Management → Pending Approvals** to assign coach & parent email."
+                                    )
+                                else:
+                                    c_app, c_rej = st.columns(2)
+                                    with c_app:
+                                        if st.button(f"Approve {p_user.full_name}", key=f"notif_approve_{p_user.id}", width="stretch"):
+                                            p_user.is_active = True
+                                            s_notif.commit()
+                                            st.rerun()
+                                    with c_rej:
+                                        if st.button(f"Reject {p_user.full_name}", key=f"notif_reject_{p_user.id}", width="stretch"):
+                                            s_notif.delete(p_user)
+                                            s_notif.commit()
+                                            st.rerun()
 
             with col_theme:
                 if st.button(
